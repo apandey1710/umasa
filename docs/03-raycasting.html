@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03 · Casting a Ray with DDA</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+</head>
+<body>
+
+<div class="topbar">
+  <div class="inner">
+    <a class="home" href="index.html">umasa<span class="dot">.</span>raycaster</a>
+    <span class="spacer"></span>
+    <span class="step">03 / 07</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">Tutorial 03</p>
+    <h1>Casting a Ray with DDA</h1>
+    <p class="lead">This is the heart of the whole series. A ray leaves the player,
+    marches across the grid one cell at a time, and stops at the first wall it meets.
+    We'll still watch it from above so you can <em>see</em> the math working before we
+    ever go first-person.</p>
+  </header>
+
+  <p>In tutorial 02 you built a top-down world: a grid <code>map[row][col]</code> where
+  any value greater than zero is a wall, plus a player at <code>posX&nbsp;=&nbsp;4.5</code>,
+  <code>posY&nbsp;=&nbsp;4.5</code> facing along <code>dirX&nbsp;=&nbsp;1</code>,
+  <code>dirY&nbsp;=&nbsp;0</code>. You even drew a short line showing which way the
+  player looks. Now we make that facing line <em>smart</em>: instead of a fixed
+  stub, it becomes a real ray that travels until it hits a wall and stops exactly
+  there.</p>
+
+  <h2>The question a ray asks</h2>
+
+  <p>Strip away the jargon and a ray is just one question:</p>
+
+  <blockquote><p><em>Starting at the player, traveling in direction
+  <code>(rayDirX,&nbsp;rayDirY)</code>, which wall do I hit first — and how far away
+  is it?</em></p></blockquote>
+
+  <p>Answer that question once and you can draw a single line in the top-down view.
+  Answer it 640 times — once per screen column, each with a slightly different
+  direction — and you have a full 3D scene. That's the entire trick of raycasting,
+  and tutorial 04 is just "do this in a loop." So it's worth getting <em>this</em>
+  ray rock-solid first.</p>
+
+  <h2>Why not just take tiny steps?</h2>
+
+  <p>The obvious approach is to nudge a point along the ray by some small amount —
+  say <code>0.01</code> cells — checking <code>map</code> after each nudge until you
+  land in a wall. It works, sort of, but it's a bad idea on two counts:</p>
+
+  <ul>
+    <li><strong>It's slow.</strong> A ray crossing ten cells might take a thousand
+    tiny steps, almost all of them landing in the same empty cell you already
+    checked.</li>
+    <li><strong>It can lie.</strong> If your step is bigger than a thin feature, the
+    ray can <em>jump over</em> a wall and report a hit somewhere behind it. Make the
+    step smaller to be safe and you make the speed problem worse.</li>
+  </ul>
+
+  <p>DDA — <strong>Digital Differential Analysis</strong> — fixes both at once. Instead
+  of guessing a step size, it jumps from one <em>grid line</em> to the next. Every
+  time the ray crosses a vertical or horizontal grid line it enters a new cell, so by
+  always advancing to the nearest upcoming grid line we visit <strong>every cell the
+  ray passes through, in order, exactly once</strong> — no skipping, no wasted
+  checks.</p>
+
+  <h2>A picture of the march</h2>
+
+  <p>Imagine the ray heading up-and-to-the-right out of the player. The grid lines it
+  could cross fall into two families: vertical lines (where <code>x</code> is a whole
+  number) and horizontal lines (where <code>y</code> is a whole number). DDA keeps a
+  running distance to the next line of each family and always steps to whichever is
+  closer:</p>
+
+  <figure>
+<pre class="diagram">  y=3 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+      │     │     │ ###### │   ###### = wall cell
+      │     │     │ ###### │
+  y=4 ┄┄┄┄┄┄┄┄┄┄┄┄┄●━━━━━━━╳   ╳ = final hit (x grid line)
+      │     │   ◯╱  │      │
+      │     ◯╱      │      │   ◯ = grid-line crossing
+  y=5 ┄┄┄╱┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄   ─ horizontal crossing (y line)
+      │ ╱   │      │      │   │ vertical   crossing (x line)
+      P     │      │      │
+  y=6 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+     x=3   x=4    x=5    x=6
+
+   P = player start.  The ray alternates: step to the nearer
+   x-line or y-line, enter that cell, test map[][]. Repeat
+   until the cell is a wall (╳), no more, no less.</pre>
+    <figcaption>DDA hops grid line to grid line, touching each cell the ray passes through once.</figcaption>
+  </figure>
+
+  <h2>The variables, one by one</h2>
+
+  <p>DDA only needs a handful of numbers. Each one has a concrete picture behind it —
+  learn the pictures, not the formulas.</p>
+
+  <h3><code>deltaDistX</code> / <code>deltaDistY</code></h3>
+  <p>How far you travel <em>along the ray</em> to move exactly one full cell in the
+  x direction (and likewise for y). If the ray is steep, crossing one vertical line
+  covers a lot of ray length, so <code>deltaDistX</code> is large; if the ray is
+  nearly horizontal, you cross vertical lines constantly and <code>deltaDistX</code>
+  is small. The formula is <code>Math.abs(1&nbsp;/&nbsp;rayDirX)</code> — a bigger
+  x-component means lines fly by faster, hence the reciprocal.</p>
+
+  <h3><code>sideDistX</code> / <code>sideDistY</code></h3>
+  <p>The ray length from the player to the <em>first</em> grid line of each family.
+  Because the player sits partway into a cell (4.5, not 4.0), the first hop is a
+  partial cell; after that every hop is a full <code>deltaDist</code>. This is why
+  the two side-distances start out unequal and "leapfrog" each other as the march
+  proceeds.</p>
+
+  <h3><code>stepX</code> / <code>stepY</code></h3>
+  <p>Just direction: <code>+1</code> if the ray moves toward larger x (or y),
+  <code>-1</code> if toward smaller. It tells us which way to walk through the array
+  indices as we cross each line.</p>
+
+  <h3><code>side</code></h3>
+  <p>A single flag that records what <em>kind</em> of grid line we crossed on the
+  final, wall-hitting step: <code>0</code> means a vertical line (an x-side hit),
+  <code>1</code> means a horizontal line (a y-side hit). We don't use it for much
+  today, but in tutorial 04 it lets us shade x-facing and y-facing walls slightly
+  differently, which is what gives the scene its sense of depth and corners.</p>
+
+  <h3><code>perpWallDist</code></h3>
+  <p>The payoff: the distance to the wall. Note the name — <strong>perp</strong>endicular.
+  It is <em>not</em> the raw length the ray traveled; it's the distance measured
+  perpendicular to the camera plane. We compute it as the side-distance of the axis
+  we last crossed, minus one <code>deltaDist</code>:</p>
+
+  <span class="filename">the perpendicular distance</span>
+<pre><code class="language-java">double perpWallDist = (side == 0)
+        ? (sideDistX - deltaDistX)
+        : (sideDistY - deltaDistY);</code></pre>
+
+  <p>Why subtract one <code>deltaDist</code>? Because the loop <em>overshoots</em>:
+  to test a cell we first add <code>deltaDist</code> and advance into it, then check
+  the map. When we break, <code>sideDistX</code> (or Y) already points at the grid
+  line on the <em>far</em> side of the wall cell. Backing off one
+  <code>deltaDist</code> lands us on the <em>near</em> face — the surface the ray
+  actually touches. For today's purposes it gives us the exact hit point to draw to;
+  in tutorial 04 its perpendicular nature is what straightens out the
+  <em>fisheye</em> warp you'd otherwise get from using raw ray length.</p>
+
+  <h2>The code: a <code>drawRay</code> method</h2>
+
+  <p>Keep everything from tutorial 02 — the grid drawing, the player dot, the facing
+  line. We're only <em>adding</em> one method. Here it is in full; read it next to the
+  pictures above and each line should land:</p>
+
+  <span class="filename">the DDA ray cast (add to RaycasterPanel)</span>
+<pre><code class="language-java">// Cast one ray from the player along the facing direction and draw it
+// in the top-down view, stopping at the first wall it hits.
+private void drawRay(Graphics2D g2, int cell) {
+    double rayDirX = dirX, rayDirY = dirY;   // straight ahead, for now
+
+    // Which cell we start in.
+    int mapX = (int) posX, mapY = (int) posY;
+
+    // Distance along the ray to cross one whole cell on each axis.
+    double deltaDistX = (rayDirX == 0) ? 1e30 : Math.abs(1 / rayDirX);
+    double deltaDistY = (rayDirY == 0) ? 1e30 : Math.abs(1 / rayDirY);
+
+    int stepX, stepY;          // which direction we walk through the grid
+    double sideDistX, sideDistY;  // ray length to the first grid line of each axis
+
+    if (rayDirX &lt; 0) { stepX = -1; sideDistX = (posX - mapX) * deltaDistX; }
+    else             { stepX =  1; sideDistX = (mapX + 1.0 - posX) * deltaDistX; }
+    if (rayDirY &lt; 0) { stepY = -1; sideDistY = (posY - mapY) * deltaDistY; }
+    else             { stepY =  1; sideDistY = (mapY + 1.0 - posY) * deltaDistY; }
+
+    // DDA: repeatedly jump to the nearer grid line until we land in a wall.
+    int side = 0;  // 0 = hit a vertical grid line (x-side), 1 = horizontal (y-side)
+    while (true) {
+        if (sideDistX &lt; sideDistY) { sideDistX += deltaDistX; mapX += stepX; side = 0; }
+        else                       { sideDistY += deltaDistY; mapY += stepY; side = 1; }
+        if (map[mapY][mapX] &gt; 0) break;   // hit a wall
+    }
+
+    // Perpendicular distance to the wall (NOT the raw ray length).
+    double perpWallDist = (side == 0)
+            ? (sideDistX - deltaDistX)
+            : (sideDistY - deltaDistY);
+
+    // Turn that distance back into a point so we can draw the ray.
+    double hitX = posX + rayDirX * perpWallDist;
+    double hitY = posY + rayDirY * perpWallDist;
+
+    g2.setColor(new Color(255, 200, 80));
+    g2.setStroke(new BasicStroke(2));
+    g2.drawLine((int) (posX * cell), (int) (posY * cell),
+                (int) (hitX * cell),  (int) (hitY * cell));
+}</code></pre>
+
+  <p>Notice the loop's shape: <em>advance first, test second</em>. We always commit to
+  entering a new cell before asking whether it's a wall. That's deliberate — it's
+  exactly the overshoot that <code>perpWallDist</code> later corrects, and it's why
+  the player's own cell (which we know is empty) is never mistakenly reported as a
+  hit.</p>
+
+  <div class="warn">
+    <div class="callout-body">
+      <span class="tag">Divide-by-zero guard</span>
+      When the ray points straight along an axis, one direction component is exactly
+      <code>0</code> — a horizontal ray has <code>rayDirY == 0</code>. The naive
+      <code>Math.abs(1 / rayDirY)</code> would be division by zero (in
+      <code>double</code> math, <code>Infinity</code>), poisoning the comparisons. We
+      sidestep it with the <code>(rayDirX == 0) ? 1e30 : …</code> guards: a ray that
+      never crosses that family of grid lines simply gets a "practically infinite"
+      side distance, so the loop only ever advances along the <em>other</em> axis.
+      <code>1e30</code> is just a number too large to ever win the
+      <code>sideDistX &lt; sideDistY</code> race.
+    </div>
+  </div>
+
+  <h2>Wiring it into <code>paintComponent</code></h2>
+
+  <p>All that's left is to call it. Your <code>paintComponent</code> already computes
+  <code>cell</code> (the pixel size of one grid square) and draws the map and player;
+  add the ray as the very last thing, so it's painted on top:</p>
+
+  <span class="filename">the one-line addition to paintComponent</span>
+<pre><code class="language-java">    // ... existing grid, player dot, and facing line drawing above ...
+
+    drawRay(g2, cell);   // cast and draw the ray last, on top of everything
+}</code></pre>
+
+  <div class="note">
+    <div class="callout-body">
+      <span class="tag">Reusing the cell size</span>
+      <code>drawRay</code> multiplies world coordinates by <code>cell</code> to get
+      pixels, exactly like the rest of your top-down drawing. Passing <code>cell</code>
+      in (rather than recomputing it) keeps the ray locked to the same grid the map is
+      drawn on — change the grid scale in one place and the ray follows.
+    </div>
+  </div>
+
+  <h3>Run it</h3>
+  <p>Compile with <code>mvn compile</code> and run <code>Main</code> from IntelliJ.
+  The player's stub facing line is now a full amber ray shooting east across the grid
+  and stopping precisely at the first wall column. It doesn't move yet — we haven't
+  added input — but it's a <em>correct</em> ray, and that's the milestone.</p>
+
+  <div class="insight">
+    <div class="callout-body">
+      <span class="tag">★ Insight</span>
+      <ul>
+        <li><strong>Every cell, exactly once.</strong> Because DDA always advances to
+        the nearest unvisited grid line, it walks the precise sequence of cells the ray
+        crosses — never skipping a thin wall, never re-checking a cell. Its cost scales
+        with the number of cells crossed, not with any step-size you have to tune.</li>
+        <li><strong><code>side</code> is a down payment on shading.</strong> Today it
+        only decides which <code>deltaDist</code> to subtract. In tutorial 04 it tells
+        us whether the wall we hit faces along x or y, letting us darken one set of
+        faces so corners read as corners — cheap, convincing depth cues.</li>
+        <li><strong>"perp" is not a typo.</strong> <code>perpWallDist</code> measures
+        distance perpendicular to the camera plane, not along the ray. Using it (instead
+        of the raw ray length) is what will keep walls straight instead of bulging
+        toward you like a fisheye lens once we render in 3D.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="try">
+    <div class="callout-body">
+      <span class="tag">Try it</span>
+      <ul>
+        <li>Aim the player diagonally: set <code>dirX = 0.7, dirY = 0.7</code> in the
+        field declarations and rerun. Watch the ray <em>bend</em> from grid line to grid
+        line as DDA leapfrogs between the x and y families before it finally lands in a
+        wall.</li>
+        <li>Print the answer: add <code>IO.println(perpWallDist)</code> just before the
+        <code>drawLine</code> call (the auto-imported <code>java.lang.IO</code> — no
+        import needed). A closer wall prints a smaller number; aim at the far side of
+        the map and watch it grow.</li>
+        <li>Temporarily change the hit color to <code>new Color(255, 80, 80)</code> when
+        <code>side == 1</code> versus amber when <code>side == 0</code>, then sweep the
+        direction around — you'll preview the x/y shading idea from tutorial 04.</li>
+      </ul>
+    </div>
+  </div>
+
+  <p>One ray, one wall, one distance. The leap to 3D is almost anticlimactic: instead
+  of casting a single ray along <code>dir</code>, we'll fan out <strong>one ray per
+  screen column</strong> across the camera's field of view, and use each
+  <code>perpWallDist</code> to decide how tall a vertical wall strip to draw. Next up
+  we leave the top-down map behind and finally look through the player's eyes.</p>
+
+  <nav class="pager">
+    <a class="prev" href="02-map.html"><span class="dir">‹ Prev</span>02 · The Grid Map &amp; the Player</a>
+    <a class="next" href="04-walls.html"><span class="dir">Next ›</span>04 · Walls as Vertical Strips</a>
+  </nav>
+
+  <footer class="site">
+    Part of the <strong>umasa</strong> learning project · Tutorial 03 of 7.
+  </footer>
+
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+</body>
+</html>

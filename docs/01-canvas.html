@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>01 · The Canvas &amp; the Game Loop</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+</head>
+<body>
+
+<div class="topbar">
+  <div class="inner">
+    <a class="home" href="index.html">umasa<span class="dot">.</span>raycaster</a>
+    <span class="spacer"></span>
+    <span class="step">01 / 07</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">Tutorial 01</p>
+    <h1>The Canvas &amp; the Game Loop</h1>
+    <p class="lead">Before we can draw a 3D world, we need a surface to draw on and a
+    heartbeat that redraws it many times a second. We'll turn your static red
+    triangle into an animated window.</p>
+  </header>
+
+  <p>Your project already paints something — open
+  <code>src/main/java/org/example/Main.java</code> and you'll see a
+  <code>CanvasPanel</code> that fills a triangle. That's actually 90% of the
+  scaffolding a renderer needs. In this tutorial we'll understand exactly how that
+  drawing works, then add the one thing it's missing: a <strong>game loop</strong>
+  that redraws the screen continuously so things can move.</p>
+
+  <h2>How Swing draws: <code>JPanel</code> and <code>paintComponent</code></h2>
+
+  <p>A <code>JPanel</code> is a blank rectangular component. You never call its
+  drawing code yourself — instead you <em>override</em> <code>paintComponent</code>,
+  and Swing calls it for you whenever the panel needs to appear on screen (the window
+  opened, was resized, was uncovered, or <em>you asked it to</em> via
+  <code>repaint()</code>).</p>
+
+  <p>The single argument, <code>Graphics g</code>, is your paintbrush. It's really a
+  <code>Graphics2D</code> under the hood, so we cast it to unlock the richer API
+  (anti-aliasing, shapes, transforms). Here's the pattern you already have:</p>
+
+  <span class="filename">the shape of every paintComponent</span>
+<pre><code class="language-java">@Override
+protected void paintComponent(Graphics g) {
+    super.paintComponent(g);          // let JPanel clear/prepare the surface first
+    Graphics2D g2 = (Graphics2D) g;   // upgrade to the 2D API
+
+    // ... your drawing here ...
+}</code></pre>
+
+  <div class="note">
+    <div class="callout-body">
+      <span class="tag">Why super.paintComponent first?</span>
+      It repaints the panel's background and resets state. Skip it and you'll get
+      smeared "trails" from previous frames — old drawings never get erased. For a
+      game loop that redraws constantly, this line is what gives you a clean slate
+      every frame.
+    </div>
+  </div>
+
+  <h2>What's missing: nothing ever changes</h2>
+
+  <p><code>paintComponent</code> runs once when the window opens and then sits idle.
+  For a game we need it to run <em>over and over</em> — typically ~60 times per
+  second — so that each frame can reflect a slightly newer game state (the player
+  moved, the view rotated). Each redraw is a <strong>frame</strong>; the rhythm of
+  producing frames is the <strong>game loop</strong>.</p>
+
+  <p>The naïve idea — a <code>while (true)</code> loop calling repaint — is a
+  <em>trap</em> in Swing. Here's why.</p>
+
+  <div class="warn">
+    <div class="callout-body">
+      <span class="tag">The EDT rule</span>
+      All Swing painting and event handling happens on one special thread, the
+      <strong>Event Dispatch Thread</strong> (EDT). If you run a <code>while(true)</code>
+      loop on it, you block that thread — the UI freezes and never repaints. The fix
+      is a <code>javax.swing.Timer</code>, which fires an event <em>on the EDT</em> at
+      a fixed interval without ever blocking it.
+    </div>
+  </div>
+
+  <h2>The game loop: <code>javax.swing.Timer</code></h2>
+
+  <p>A <code>javax.swing.Timer</code> takes a delay in milliseconds and an action to
+  run each time it fires. We want roughly 60 frames per second, and
+  <code>1000&nbsp;ms / 60 ≈ 16&nbsp;ms</code>, so a 16&nbsp;ms timer is our heartbeat.
+  Each tick we'll (eventually) update the world, then call <code>repaint()</code> to
+  request a fresh frame:</p>
+
+  <span class="filename">the heartbeat</span>
+<pre><code class="language-java">new Timer(16, e -> {
+    // update();      // later: move the player, etc.
+    repaint();        // ask Swing to call paintComponent again
+}).start();</code></pre>
+
+  <div class="note">
+    <div class="callout-body">
+      <span class="tag">repaint() ≠ paintComponent()</span>
+      <code>repaint()</code> doesn't draw anything itself — it just posts a "please
+      repaint soon" request to the EDT. Swing then coalesces pending requests and
+      calls <code>paintComponent</code> once. You always call <code>repaint()</code>;
+      you never call <code>paintComponent</code> directly.
+    </div>
+  </div>
+
+  <h2>Putting it together</h2>
+
+  <p>Let's evolve <code>CanvasPanel</code> into <code>RaycasterPanel</code> — the
+  class we'll grow for the rest of the series. We'll give it fixed-size constants
+  (a raycaster renders into a fixed pixel grid), start the timer in the constructor,
+  and prove the loop works by animating a simple bar that slides across the screen.</p>
+
+  <span class="filename">src/main/java/org/example/Main.java</span>
+<pre><code class="language-java">package org.example;
+
+import javax.swing.*;
+import java.awt.*;
+
+public class Main {
+    static void main() {
+        SwingUtilities.invokeLater(() -> {
+            JFrame frame = new JFrame("Umasa Raycaster");
+            frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+            frame.add(new RaycasterPanel());
+            frame.pack();                      // size the window to the panel
+            frame.setResizable(false);
+            frame.setLocationRelativeTo(null); // center on screen
+            frame.setVisible(true);
+        });
+    }
+}
+
+class RaycasterPanel extends JPanel {
+    static final int WIDTH  = 640;
+    static final int HEIGHT = 480;
+
+    private double t = 0;   // a counter that advances every frame
+
+    RaycasterPanel() {
+        setPreferredSize(new Dimension(WIDTH, HEIGHT));
+
+        // The game loop: ~60 fps. Each tick advances state and requests a redraw.
+        new Timer(16, e -> {
+            t += 1;
+            repaint();
+        }).start();
+    }
+
+    @Override
+    protected void paintComponent(Graphics g) {
+        super.paintComponent(g);
+        Graphics2D g2 = (Graphics2D) g;
+
+        // Clear the background.
+        g2.setColor(new Color(20, 22, 28));
+        g2.fillRect(0, 0, WIDTH, HEIGHT);
+
+        // A bar that slides left-to-right and wraps — proof the loop is running.
+        int x = (int) (t * 3) % WIDTH;
+        g2.setColor(new Color(255, 90, 77));
+        g2.fillRect(x, 0, 8, HEIGHT);
+    }
+}</code></pre>
+
+  <div class="note">
+    <div class="callout-body">
+      <span class="tag">Note on the launch form</span>
+      <code>static void main()</code> with no <code>String[] args</code> is a modern
+      Java feature (JDK 25+). This project relies on it — if you see
+      <em>"cannot find symbol"</em> or a complaint about the <code>main</code>
+      signature, you're on too old a JDK, not looking at broken code.
+    </div>
+  </div>
+
+  <h3>Run it</h3>
+  <p>Compile with <code>mvn compile</code> and run <code>Main</code> from IntelliJ.
+  You should see a red bar gliding across a dark window and wrapping around. That
+  motion means your loop is alive — the panel is being repainted ~60 times a second.</p>
+
+  <div class="insight">
+    <div class="callout-body">
+      <span class="tag">★ Insight</span>
+      <ul>
+        <li><strong>Update, then draw.</strong> Notice the split: the timer's job is
+        to change state (<code>t += 1</code>); <code>paintComponent</code>'s job is to
+        render whatever the current state is. Keeping these separate is the backbone of
+        every game — soon "update" becomes "move the player" and "draw" becomes "cast
+        rays."</li>
+        <li><strong>JPanel is double-buffered by default.</strong> Swing draws your
+        frame to an off-screen image and flips it onto the screen in one go, so you
+        never see half-drawn frames flicker. You get this for free — one less thing a
+        beginner has to wire up by hand.</li>
+        <li><strong>Fixed resolution is a feature.</strong> Locking the panel to
+        640×480 means we always cast the same number of rays (one per column). A fixed
+        pixel grid is what makes the raycasting math clean.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="try">
+    <div class="callout-body">
+      <span class="tag">Try it</span>
+      <ul>
+        <li>Change the timer delay to <code>100</code> ms. The bar gets choppy — you're
+        now running at 10 fps. Change it back to <code>16</code>.</li>
+        <li>Print a frame counter to the console each tick with
+        <code>IO.println(t)</code> (the auto-imported <code>java.lang.IO</code> — no
+        import needed) to confirm the loop's cadence.</li>
+        <li>Make the bar's color depend on <code>t</code> so it cycles through hues.</li>
+      </ul>
+    </div>
+  </div>
+
+  <p>You now have a beating heart: a window that redraws continuously and a clean
+  update/draw split. Next we'll give it a <em>world</em> to draw — a 2D grid map —
+  and view it from above before we ever go 3D.</p>
+
+  <nav class="pager">
+    <a class="prev" href="index.html"><span class="dir">‹ Home</span>Tutorial index</a>
+    <a class="next" href="02-map.html"><span class="dir">Next ›</span>02 · The Grid Map &amp; the Player</a>
+  </nav>
+
+  <footer class="site">
+    Part of the <strong>umasa</strong> learning project · Tutorial 01 of 7.
+  </footer>
+
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+</body>
+</html>

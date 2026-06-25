@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build a Wolfenstein-style Raycaster in Java</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="topbar">
+  <div class="inner">
+    <a class="home" href="index.html">umasa<span class="dot">.</span>raycaster</a>
+    <span class="spacer"></span>
+    <span class="step">a Java + Swing tutorial</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">Graphics programming from scratch</p>
+    <h1>Build a Wolfenstein-style Raycaster in Java</h1>
+    <p class="lead">Turn a blank Swing window into a textured 3D maze you can walk
+    through — one ray at a time. No game engine, no external libraries, just
+    <code>java.awt</code>, <code>javax.swing</code>, and a bit of trigonometry.</p>
+  </header>
+
+  <p>This series builds directly on the <strong>umasa</strong> project. You already
+  have a <code>JPanel</code> (<code>CanvasPanel</code>) that paints a red triangle —
+  we'll grow that exact class into a real-time renderer. By the end you'll have a
+  first-person view of a tiled world with <strong>textured walls</strong>,
+  <strong>smooth WASD movement</strong>, <strong>wall collision</strong>, and
+  <strong>shaded floors and ceilings</strong>.</p>
+
+  <div class="note">
+    <div class="callout-body">
+      <span class="tag">Who this is for</span>
+      You're comfortable writing basic Java but new to graphics and Swing. Every
+      tutorial explains the <em>why</em>, shows complete runnable code, and ends with
+      something you can see on screen. Read them in order — each one builds on the last.
+    </div>
+  </div>
+
+  <h2>What you'll build</h2>
+  <figure>
+    <pre class="diagram">  TOP-DOWN MAP (what the computer knows)        FIRST-PERSON VIEW (what you see)
+  +---------------------+                       +-----------------------------+
+  | # # # # # # # # # # |                       |######                 ######|
+  | #         .   #   # |                       |#####                   #####|
+  | #   @--------→     #|        ray            |####      .-------.      ####|
+  | #         #       # |   ─────────────→      |###      |         |      ###|
+  | #   #         #   # |                       |##       |  wall   |       ##|
+  | # # # # # # # # # # |                       |#### . . . . . . . . . . ####|
+  +---------------------+                       +-----------------------------+
+     @ = player, → = facing                      taller strip = closer wall</pre>
+    <figcaption>Same world, two views. The renderer's whole job is to turn the left into the right.</figcaption>
+  </figure>
+
+  <h2>The tutorials</h2>
+  <ol class="toc">
+    <li><a href="01-canvas.html">
+      <span><span class="num">01</span>The Canvas &amp; the Game Loop</span>
+      <span class="sub">From a static triangle to a window that redraws 60 times a second with a <code>javax.swing.Timer</code>.</span>
+    </a></li>
+    <li><a href="02-map.html">
+      <span><span class="num">02</span>The Grid Map &amp; the Player</span>
+      <span class="sub">Represent the world as a 2D <code>int[][]</code> and draw a top-down view so you can <em>see</em> the data before going 3D.</span>
+    </a></li>
+    <li><a href="03-raycasting.html">
+      <span><span class="num">03</span>Casting a Ray with DDA</span>
+      <span class="sub">The heart of it all: march a ray across grid cells until it hits a wall, and measure the distance correctly.</span>
+    </a></li>
+    <li><a href="04-walls.html">
+      <span><span class="num">04</span>Walls as Vertical Strips</span>
+      <span class="sub">Cast one ray per screen column, turn distance into wall height, and watch a flat map become a 3D corridor.</span>
+    </a></li>
+    <li><a href="05-movement.html">
+      <span><span class="num">05</span>Movement &amp; Collision</span>
+      <span class="sub">Read the keyboard, rotate the camera with vector math, and stop the player from walking through walls.</span>
+    </a></li>
+    <li><a href="06-textures.html">
+      <span><span class="num">06</span>Wall Textures</span>
+      <span class="sub">Switch to a <code>BufferedImage</code> pixel buffer and paint patterned bricks onto every wall strip.</span>
+    </a></li>
+    <li><a href="07-floor-ceiling.html">
+      <span><span class="num">07</span>Floor, Ceiling &amp; Shading</span>
+      <span class="sub">Fill the empty halves of the screen and fade distant walls into the dark for depth and atmosphere.</span>
+    </a></li>
+  </ol>
+
+  <h2>Before you start</h2>
+  <ul>
+    <li>You need <strong>JDK 25 or 26</strong> — this project uses the new
+    <code>static void main()</code> launch form (no <code>String[] args</code>).
+    See <code>CLAUDE.md</code> in the repo for details.</li>
+    <li>Build with <code>mvn compile</code>; run <code>Main</code> from your IDE
+    (IntelliJ).</li>
+    <li>The only files we touch live in <code>src/main/java/org/example/</code>.</li>
+  </ul>
+
+  <div class="try">
+    <div class="callout-body">
+      <span class="tag">How to use these</span>
+      Type the code yourself rather than pasting — the bugs you hit (and fix) are
+      where the learning happens. Each tutorial's final code block is complete and
+      runnable on its own.
+    </div>
+  </div>
+
+  <footer class="site">
+    Part of the <strong>umasa</strong> learning project · A hands-on raycasting series for Java + Swing.
+  </footer>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02 · The Grid Map &amp; the Player</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+</head>
+<body>
+
+<div class="topbar">
+  <div class="inner">
+    <a class="home" href="index.html">umasa<span class="dot">.</span>raycaster</a>
+    <span class="spacer"></span>
+    <span class="step">02 / 07</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">Tutorial 02</p>
+    <h1>The Grid Map &amp; the Player</h1>
+    <p class="lead">A raycaster casts rays through a world, so first we need a world.
+    We'll model it as a simple 2D grid and draw it from above — walls, the player,
+    and the direction they're facing — before we ever attempt 3D.</p>
+  </header>
+
+  <p>Last tutorial gave us a beating heart: a window that redraws ~60 times a second
+  with a clean update/draw split. Now we'll give that loop something real to draw. The
+  surprising thing about a raycaster is how <em>cheap</em> its world is. There are no
+  3D models, no meshes, no polygons. The entire level is just a grid of numbers — a
+  <code>int[][]</code> — where each cell is either empty floor or a solid wall. The 3D
+  illusion comes later, entirely from math. For now our job is to get that grid into
+  memory and <strong>see</strong> it.</p>
+
+  <h2>Why a grid?</h2>
+
+  <p>Classic raycasters (think <em>Wolfenstein 3D</em>) represent the world as a
+  uniform grid because it makes the hard part — "where does this ray hit a wall?" —
+  fast and tidy. Every cell is a square of a fixed size in <strong>world units</strong>
+  (we'll treat one cell as one unit). A wall always fills a whole cell; there are no
+  diagonal walls, no half-cells. That constraint is exactly what lets the ray-stepping
+  algorithm in the next tutorial march from cell boundary to cell boundary instead of
+  testing arbitrary geometry.</p>
+
+  <p>So our map is literally a rectangular array of integers. A value of <code>0</code>
+  means empty floor; any value <code>&gt; 0</code> means a wall. We use different
+  positive numbers (1, 2, 3, 4) so that later we can pick a different texture or color
+  per wall type — but for now they're all just "solid."</p>
+
+  <h2>The indexing convention (read this twice)</h2>
+
+  <p>This is the single most common place beginners trip, so let's nail it down before
+  any code runs. We store the map as <code>map[row][col]</code>. In Java, the outer
+  index of a 2D array selects a <em>row</em>, and the inner index selects a
+  <em>column</em> within that row. If you picture the map printed out as text, the
+  outer index walks <em>down</em> the page and the inner index walks <em>across</em>.</p>
+
+  <p>Now map that onto x/y coordinates. By the usual screen convention, <strong>x</strong>
+  increases to the right and <strong>y</strong> increases <em>downward</em>. A column is
+  a horizontal position, so the column index is x. A row is a vertical position, so the
+  row index is y. Therefore:</p>
+
+  <div class="warn">
+    <div class="callout-body">
+      <span class="tag">The posX / posY gotcha</span>
+      <code>posX</code> is a <strong>column</strong> coordinate (how far right). <code>posY</code>
+      is a <strong>row</strong> coordinate (how far down). So the cell the player is
+      standing in is <code>map[(int)&nbsp;posY][(int)&nbsp;posX]</code> — <em>y first, then x</em>.
+      Write <code>map[posX][posY]</code> by reflex and your world will be silently
+      transposed: walls show up rotated, the player walks through them, and nothing will
+      look obviously "wrong" until much later. Say it out loud: <em>row, then column.</em>
+    </div>
+  </div>
+
+  <h2>Why view it top-down first?</h2>
+
+  <p>It is tempting to jump straight to the 3D view. Resist. The 3D image is the
+  <em>end</em> of a long chain of math — direction vectors, the camera plane, ray
+  stepping, distance correction, wall-height projection. If any link is wrong, you get a
+  garbled screen and no clue which step broke. A top-down map is a debugging tool you
+  build once and keep forever: it shows the raw data directly, so you can confirm the
+  grid is right, the player sits where you think, and the facing arrow points the way you
+  expect. <strong>Debug the data before you debug the geometry.</strong></p>
+
+  <h2>Putting it together</h2>
+
+  <p>Here's the whole program. We replace last tutorial's sliding-bar
+  <code>paintComponent</code> with one that draws the grid, then the player. Read the
+  comments — they restate the conventions right where they bite.</p>
+
+  <span class="filename">src/main/java/org/example/Main.java</span>
+<pre><code class="language-java">package org.example;
+
+import javax.swing.*;
+import java.awt.*;
+
+public class Main {
+    static void main() {
+        SwingUtilities.invokeLater(() -&gt; {
+            JFrame frame = new JFrame("Umasa Raycaster");
+            frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+            frame.add(new RaycasterPanel());
+            frame.pack();
+            frame.setResizable(false);
+            frame.setLocationRelativeTo(null);
+            frame.setVisible(true);
+        });
+    }
+}
+
+class RaycasterPanel extends JPanel {
+    static final int WIDTH  = 640;
+    static final int HEIGHT = 480;
+
+    // 1+ = wall (the number will later pick a texture), 0 = empty floor.
+    // Indexed map[row][col] == map[y][x].
+    private final int[][] map = {
+        {1,1,1,1,1,1,1,1,1,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,0,2,2,0,0,3,0,0,1},
+        {1,0,2,0,0,0,3,0,0,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,0,0,0,4,4,0,0,0,1},
+        {1,0,0,0,0,0,0,2,0,1},
+        {1,0,3,0,0,0,0,2,0,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,1,1,1,1,1,1,1,1,1},
+    };
+
+    // Player position in MAP UNITS: posX = column (x, rightward), posY = row (y, downward).
+    private double posX = 4.5, posY = 4.5;
+    // Direction the player faces (a unit vector). (1,0) = east/right.
+    private double dirX = 1, dirY = 0;
+
+    RaycasterPanel() {
+        setPreferredSize(new Dimension(WIDTH, HEIGHT));
+    }
+
+    @Override
+    protected void paintComponent(Graphics g) {
+        super.paintComponent(g);
+        Graphics2D g2 = (Graphics2D) g;
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
+                            RenderingHints.VALUE_ANTIALIAS_ON);
+
+        g2.setColor(new Color(20, 22, 28));
+        g2.fillRect(0, 0, WIDTH, HEIGHT);
+
+        int rows = map.length, cols = map[0].length;
+        int cell = 40;  // screen pixels per one map cell, in this top-down view
+
+        // Draw the grid: filled square for walls, thin outline for every cell.
+        for (int row = 0; row &lt; rows; row++) {
+            for (int col = 0; col &lt; cols; col++) {
+                int px = col * cell, py = row * cell;
+                if (map[row][col] &gt; 0) {
+                    g2.setColor(new Color(120, 130, 150));
+                    g2.fillRect(px, py, cell, cell);
+                }
+                g2.setColor(new Color(40, 44, 54));
+                g2.drawRect(px, py, cell, cell);
+            }
+        }
+
+        // Draw the player: a dot at (posX, posY) scaled into screen pixels,
+        // plus a short line pointing the way the player faces.
+        double pxp = posX * cell, pyp = posY * cell;
+        g2.setColor(new Color(255, 90, 77));
+        g2.fillOval((int) pxp - 6, (int) pyp - 6, 12, 12);
+        g2.setStroke(new BasicStroke(2));
+        g2.drawLine((int) pxp, (int) pyp,
+                    (int) (pxp + dirX * cell), (int) (pyp + dirY * cell));
+    }
+}</code></pre>
+
+  <div class="note">
+    <div class="callout-body">
+      <span class="tag">From world units to screen pixels</span>
+      The map speaks in <em>cells</em>; the screen speaks in <em>pixels</em>. The single
+      number <code>cell</code> (here 40) bridges them: it's the pixels-per-unit
+      <strong>scale</strong>. A wall at column <code>col</code>, row <code>row</code> is
+      drawn at pixel <code>(col&nbsp;*&nbsp;cell,&nbsp;row&nbsp;*&nbsp;cell)</code> with size
+      <code>cell&nbsp;×&nbsp;cell</code>. The player at world <code>(posX,&nbsp;posY)</code>
+      becomes screen <code>(posX&nbsp;*&nbsp;cell,&nbsp;posY&nbsp;*&nbsp;cell)</code>. Multiply
+      by the scale to go world&nbsp;→&nbsp;screen; divide to go back.
+    </div>
+  </div>
+
+  <h3>How the drawing calls map to the picture</h3>
+
+  <p>Four AWT primitives do all the work, and it's worth knowing exactly what each
+  draws:</p>
+  <ul>
+    <li><code>fillRect(px, py, cell, cell)</code> — a <em>filled</em> square for a wall
+    cell. <code>(px, py)</code> is the top-left corner; the last two args are width and
+    height.</li>
+    <li><code>drawRect(px, py, cell, cell)</code> — a thin <em>outline</em> around
+    <em>every</em> cell, so the grid lines are visible even over empty floor.</li>
+    <li><code>fillOval((int) pxp - 6, (int) pyp - 6, 12, 12)</code> — the player dot. An
+    oval is defined by its bounding box, so to center a 12&nbsp;px dot on the player we
+    offset the box by half its size (6) up and left.</li>
+    <li><code>drawLine(...)</code> — the facing indicator, from the player to a point one
+    cell out in the direction <code>(dirX, dirY)</code>. With direction <code>(1, 0)</code>
+    that's a line pointing straight right.</li>
+  </ul>
+
+  <figure>
+<pre class="diagram">      col 0   1   2   3   4   5   6   7   8   9
+        +---+---+---+---+---+---+---+---+---+---+
+  row 0 | # | # | # | # | # | # | # | # | # | # |
+        +---+---+---+---+---+---+---+---+---+---+
+  row 1 | # | . | . | . | . | . | . | . | . | # |
+        +---+---+---+---+---+---+---+---+---+---+
+  row 2 | # | . | # | # | . | . | # | . | . | # |
+        +---+---+---+---+---+---+---+---+---+---+
+  row 3 | # | . | # | . | . | . | # | . | . | # |
+        +---+---+---+---+---+---+---+---+---+---+
+  row 4 | # | . | . | . |(o)----&gt;  . | . | . | # |   (o) player at
+        +---+---+---+---+---+---+---+---+---+---+        posX=4.5, posY=4.5
+  row 5 | # | . | . | . | # | # | . | . | . | # |        facing east (dirX=1)
+        +---+---+---+---+---+---+---+---+---+---+
+  row 6 | # | . | . | . | . | . | . | # | . | # |
+        +---+---+---+---+---+---+---+---+---+---+
+  row 7 | # | . | # | . | . | . | . | # | . | # |
+        +---+---+---+---+---+---+---+---+---+---+
+  row 8 | # | . | . | . | . | . | . | . | . | # |
+        +---+---+---+---+---+---+---+---+---+---+
+  row 9 | # | # | # | # | # | # | # | # | # | # |
+        +---+---+---+---+---+---+---+---+---+---+
+          x increases right  →     y increases down ↓</pre>
+    <figcaption>The 10×10 grid as drawn top-down: <code>#</code> = wall cell, <code>.</code>
+    = floor, <code>(o)</code> = the player dot with its facing arrow pointing east.</figcaption>
+  </figure>
+
+  <h3>Run it</h3>
+  <p>Compile with <code>mvn compile</code> and run <code>Main</code> from IntelliJ. You
+  should see a dark window with a 10×10 grid: a solid border wall, a few interior wall
+  clusters, faint outlines on every cell, and a red dot near the middle with a short line
+  poking out to the right. That dot is the player; that line is the way they're looking.
+  No animation this time — there's no timer, because nothing moves yet (input arrives in a
+  later tutorial). A static, correct picture is exactly what we want.</p>
+
+  <div class="insight">
+    <div class="callout-body">
+      <span class="tag">★ Insight</span>
+      <ul>
+        <li><strong>The loop reads <code>map[row][col]</code>, never <code>map[col][row]</code>.</strong>
+        Look at the nested loop: <code>row</code> indexes the outer array, <code>col</code>
+        the inner. That matches <code>map[y][x]</code>. When you later check the player's
+        cell you'll write <code>map[(int) posY][(int) posX]</code> for the same reason —
+        the y/row index always comes first.</li>
+        <li><strong>The <code>.5</code> in <code>4.5</code> centers the player in a cell.</strong>
+        Cell boundaries fall on whole numbers, so column 4 spans x from 4.0 to 5.0. A
+        position of 4.5 sits dead-center in that cell, not on an edge — which keeps the
+        player clear of walls and makes the geometry symmetric when rays fire outward.</li>
+        <li><strong><code>cell</code> is the only thing tying world to screen.</strong>
+        Nothing in the map array knows about pixels. The scale factor (40) is applied at
+        draw time and nowhere else, so changing it rescales the entire view without
+        touching a single coordinate in the data — the hallmark of keeping your model and
+        your rendering separate.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="try">
+    <div class="callout-body">
+      <span class="tag">Try it</span>
+      <ul>
+        <li>Move the player's start by editing <code>posX</code> / <code>posY</code> — try
+        <code>posX = 2.5, posY = 7.5</code>. The red dot jumps to a new cell. Confirm with
+        your finger on the diagram that <code>posX</code> moved it <em>right</em> and
+        <code>posY</code> moved it <em>down</em>.</li>
+        <li>Add or remove a wall by flipping a <code>0</code> to a <code>1</code> (or back)
+        in the <code>map</code> literal, then recompile. Watch a gray square appear or
+        vanish exactly where you edited — this is your sanity check that the row/column
+        convention is right.</li>
+        <li>Change <code>cell</code> to <code>20</code>, then <code>60</code>. The whole map
+        zooms out and in around the top-left corner, and the player dot tracks along — proof
+        that one scale number drives the entire mapping from units to pixels.</li>
+      </ul>
+    </div>
+  </div>
+
+  <p>You can now see the world the way the renderer will: a grid of solid cells, a player
+  with a position and a heading. Everything for 3D is already present in these numbers.
+  Next we'll fire a <em>single</em> ray from the player out along <code>(dirX, dirY)</code>
+  and use the DDA algorithm to find the first wall cell it strikes — stepping across this
+  very grid, boundary by boundary, until it hits something solid.</p>
+
+  <nav class="pager">
+    <a class="prev" href="01-canvas.html"><span class="dir">‹ Prev</span>01 · The Canvas &amp; the Game Loop</a>
+    <a class="next" href="03-raycasting.html"><span class="dir">Next ›</span>03 · Casting a Ray with DDA</a>
+  </nav>
+
+  <footer class="site">
+    Part of the <strong>umasa</strong> learning project · Tutorial 02 of 7.
+  </footer>
+
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+</body>
+</html>

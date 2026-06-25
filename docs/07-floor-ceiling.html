@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07 · Floor, Ceiling &amp; Shading</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+</head>
+<body>
+
+<div class="topbar">
+  <div class="inner">
+    <a class="home" href="index.html">umasa<span class="dot">.</span>raycaster</a>
+    <span class="spacer"></span>
+    <span class="step">07 / 07</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">Tutorial 07</p>
+    <h1>Floor, Ceiling &amp; Shading</h1>
+    <p class="lead">Our walls are textured, but the world still feels like a flat
+    diorama: a wall ten tiles away looks identical to one right in front of you. In
+    this finale we'll fill the floor and ceiling, then add <strong>distance
+    shading</strong> — the single cheapest trick that turns a flat scene into a moody,
+    deep corridor.</p>
+  </header>
+
+  <p>By the end of tutorial 06 you had a real first-person renderer: a
+  <code>BufferedImage</code> pixel buffer, four procedural <code>textures</code>, and a
+  <code>render()</code> method that casts one ray per column and paints a textured
+  wall strip into <code>pixels[]</code>. That method <em>already</em> fills the top
+  half of the screen with a ceiling color and the bottom half with a floor color
+  before any walls go down. We'll start by understanding why that flat fill is a
+  perfectly good choice, then make the whole scene breathe with fog.</p>
+
+  <h2>The floor and ceiling are already there</h2>
+
+  <p>Look at the very top of <code>render()</code>. Before we cast a single ray, we
+  paint the entire frame with two solid horizontal bands — a darker blue-grey on top,
+  a warmer brown-grey on the bottom:</p>
+
+  <span class="filename">the two-band fill at the top of render()</span>
+<pre><code class="language-java">int ceiling = rgb(45, 45, 60);
+int floor   = rgb(60, 55, 50);
+for (int y = 0; y &lt; HEIGHT; y++) {
+    int base = (y &lt; HEIGHT / 2) ? ceiling : floor;
+    for (int x = 0; x &lt; WIDTH; x++) pixels[y * WIDTH + x] = base;
+}</code></pre>
+
+  <p>The logic is deliberately blunt. The screen's vertical midpoint,
+  <code>HEIGHT / 2</code>, is the <strong>horizon</strong> — the eye level of a player
+  standing on a flat floor. Everything above it is sky/ceiling; everything below is
+  floor. So we walk every row <code>y</code>, pick <code>ceiling</code> or
+  <code>floor</code> with one comparison, and flood that row with the chosen color.
+  Then the per-column wall loop paints textured strips <em>on top</em> of this fill,
+  overwriting only the middle band where a wall is visible. Whatever the wall doesn't
+  cover stays as floor or ceiling.</p>
+
+  <p>This is the cheapest possible "floor and ceiling": two colors and a single branch
+  per row. It costs essentially nothing and it reads correctly for a corridor
+  shooter — your eye happily accepts a flat ceiling and a flat floor in a dim maze.
+  The original Wolfenstein 3D did exactly this.</p>
+
+  <div class="note">
+    <div class="callout-body">
+      <span class="tag">Flat fill vs. textured floor: an honest trade-off</span>
+      A flat band has <em>no depth cues</em> — the floor is one solid color from your
+      toes to the far wall, so it doesn't visually recede. Real <strong>floor
+      casting</strong> (textured, perspective-correct ground) looks far better but is
+      much more expensive: instead of one write per row, you compute a world
+      coordinate and sample a texture for <em>every floor pixel</em> — potentially
+      hundreds of thousands per frame. For a learning raycaster the flat fill is the
+      right default; we'll sketch how to upgrade it at the end.
+    </div>
+  </div>
+
+  <h2>Why the scene still feels flat</h2>
+
+  <p>Run the tutorial-06 program and walk down a long corridor. Something feels off:
+  the far wall and the near wall, if they share a texture, are drawn with the
+  <em>exact same colors</em>. Distance changes a strip's <em>height</em> (far walls
+  are short) but not its <em>brightness</em>. Real eyes don't work that way — in a
+  dark space, distant surfaces fall into shadow. Without that falloff your brain
+  can't gauge depth, and the corridor reads like wallpaper.</p>
+
+  <p>The fix is <strong>distance shading</strong>, also called distance fog: as a
+  surface gets farther away, multiply its color toward black. Near walls stay bright,
+  far walls fade into the dark. It's a one-line idea that does more for the sense of
+  3D than anything else we've added.</p>
+
+  <figure>
+    <pre class="diagram">UNSHADED  (every strip equally bright — reads flat)
+
+  |##|##|##|##|##|##|##|##|##|##|   &lt;- far wall: same brightness
+  |##|##|##|##|##|##|##|##|##|##|      as the near wall, so depth
+  |##|##|##|##|##|##|##|##|##|##|      is impossible to read
+
+
+SHADED  (brightness falls off with distance — reads deep)
+
+  |##|@@|@@|::|::|..|..|  |  |  |   &lt;- far wall fades to near-black
+  |##|@@|@@|::|::|..|..|  |  |  |      near    -&gt;    far
+  |##|@@|@@|::|::|..|..|  |  |  |      bright  -&gt;    dark
+       ##  bright   ::  dim   .  faint     (blank) gone to fog</pre>
+    <figcaption>Same corridor, same texture. Shading is what tells your eye which
+    end is far away.</figcaption>
+  </figure>
+
+  <h2>The <code>shade(...)</code> helper</h2>
+
+  <p>We want a function that takes a packed RGB color and a distance, and returns the
+  same color dimmed by an amount that grows with distance. Here it is:</p>
+
+  <span class="filename">the distance-fog helper</span>
+<pre><code class="language-java">// Fade a color toward black as distance grows (cheap distance fog).
+private int shade(int color, double dist) {
+    double f = 1.0 / (1.0 + dist * dist * 0.04);
+    if (f &gt; 1) f = 1;
+    int r = (int) (((color &gt;&gt; 16) &amp; 0xFF) * f);
+    int g = (int) (((color &gt;&gt; 8)  &amp; 0xFF) * f);
+    int b = (int) ( (color        &amp; 0xFF) * f);
+    return (r &lt;&lt; 16) | (g &lt;&lt; 8) | b;
+}</code></pre>
+
+  <p>Let's read it carefully, because every line is doing bit math.</p>
+
+  <p><strong>The falloff factor.</strong> <code>f = 1.0 / (1.0 + dist * dist * 0.04)</code>
+  is a brightness multiplier between 0 and 1. At <code>dist = 0</code> it's
+  <code>1 / 1 = 1.0</code> — full brightness, no fade. As <code>dist</code> grows, the
+  <code>dist * dist</code> term in the denominator grows quickly, so <code>f</code>
+  shrinks toward 0 and the color darkens. The <code>0.04</code> tunes <em>how fast</em>
+  the fog rolls in — bigger means murkier (closer walls already dim), smaller means
+  the fog stays farther out. The clamp <code>if (f &gt; 1) f = 1</code> is a safety
+  belt: distances are always &ge; 0 here, but clamping guarantees we never accidentally
+  <em>brighten</em> a pixel above its original color.</p>
+
+  <p><strong>Per-channel multiply via bit extraction.</strong> A color is packed into
+  one <code>int</code> as <code>0x00RRGGBB</code> — red in bits 16&ndash;23, green in
+  bits 8&ndash;15, blue in bits 0&ndash;7. To dim it we can't just multiply the whole
+  <code>int</code> by <code>f</code>; that would smear the channels into each other.
+  We have to pull each 8-bit channel out, scale it on its own, and pack the results
+  back:</p>
+
+  <ul>
+    <li><code>(color &gt;&gt; 16) &amp; 0xFF</code> &mdash; shift red down to the low
+    8 bits, then mask with <code>0xFF</code> to keep only those 8 bits. That's the red
+    value, 0&ndash;255.</li>
+    <li><code>(color &gt;&gt; 8) &amp; 0xFF</code> &mdash; same for green.</li>
+    <li><code>color &amp; 0xFF</code> &mdash; blue is already in the low byte, so just
+    mask.</li>
+    <li>Multiply each by <code>f</code>, cast back to <code>int</code>, then reassemble
+    with <code>(r &lt;&lt; 16) | (g &lt;&lt; 8) | b</code> &mdash; shift each channel
+    back to its slot and OR them together.</li>
+  </ul>
+
+  <div class="warn">
+    <div class="callout-body">
+      <span class="tag">Mask after you shift</span>
+      The <code>&amp; 0xFF</code> matters. <code>color &gt;&gt; 16</code> alone still
+      has red in the low byte, but for an opaque <code>TYPE_INT_RGB</code> image the
+      upper bits happen to be zero so you'd often get away with it. The moment a color
+      carries a high alpha byte (or you forget and reuse this on an ARGB value), the
+      unmasked shift leaks junk into red. Masking each channel right after the shift is
+      the habit that keeps bit-packing bugs away.
+    </div>
+  </div>
+
+  <h2>Slotting it into the strip loop</h2>
+
+  <p>The shade call goes at the very end of the per-pixel inner loop in
+  <code>render()</code> — <em>after</em> we've sampled the texture and applied the
+  side-darkening, and <em>right before</em> we write the pixel. Order matters: we want
+  to fog the final color, including the side shade, not the raw texel. Here is the
+  bottom of that loop with the new line called out:</p>
+
+  <span class="filename">inside the per-strip pixel loop</span>
+<pre><code class="language-java">for (int y = drawStart; y &lt;= drawEnd; y++) {
+    int texY = (int) texPos &amp; (TEX_SIZE - 1);
+    texPos += step;
+    int color = texture[texY * TEX_SIZE + texX];
+    if (side == 1) color = (color &gt;&gt; 1) &amp; 0x7F7F7F;   // darken Y-facing walls
+    color = shade(color, perpWallDist);                  // fade with distance
+    pixels[y * WIDTH + x] = color;
+}</code></pre>
+
+  <p>Notice we pass <code>perpWallDist</code> — the <em>perpendicular</em> distance we
+  computed back when the ray hit the wall, the same value that set this strip's height.
+  Using the perpendicular distance (not the raw ray length) is what kept the walls from
+  bulging into a fisheye in earlier tutorials, and it's exactly the right number to
+  drive fog too: every pixel in one strip is the same distance away, so we compute
+  <code>f</code> once per column rather than per pixel if we wanted to optimize. (Here
+  we keep it simple and call <code>shade</code> per pixel — at 640&times;480 it's
+  plenty fast.)</p>
+
+  <div class="insight">
+    <div class="callout-body">
+      <span class="tag">★ Insight</span>
+      <ul>
+        <li><strong>Bit extraction is the whole game.</strong> Dimming a packed color
+        means dismantling it: <code>(color &gt;&gt; 16) &amp; 0xFF</code> isolates red,
+        you scale it alone, then <code>(r &lt;&lt; 16) | (g &lt;&lt; 8) | b</code>
+        rebuilds the <code>int</code>. Channels must never be multiplied together as one
+        number.</li>
+        <li><strong>The falloff is roughly inverse-square.</strong> Because
+        <code>dist * dist</code> sits in the denominator of
+        <code>1 / (1 + dist&sup2; &middot; 0.04)</code>, brightness drops off fast at
+        first and then levels into a long dark tail — close to how real light and haze
+        behave, which is why it looks natural rather than like a linear dimmer.</li>
+        <li><strong>Shading is the cheapest depth win there is.</strong> One multiply
+        per pixel — no extra rays, no extra geometry, no textures to load — and the
+        scene goes from flat wallpaper to a corridor with genuine far-and-near. Nothing
+        else in this series buys so much realism for so little code.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>The complete program</h2>
+
+  <p>This is the entire finished raycaster: tutorial 06's renderer plus the
+  <code>shade(...)</code> method and the one call inside the strip loop. Everything
+  else — DDA traversal, texture mapping, movement — is unchanged.</p>
+
+  <span class="filename">src/main/java/org/example/Main.java</span>
+<pre><code class="language-java">package org.example;
+
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
+import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+import java.util.HashSet;
+import java.util.Set;
+
+public class Main {
+    static void main() {
+        SwingUtilities.invokeLater(() -&gt; {
+            JFrame frame = new JFrame("Umasa Raycaster");
+            frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+            frame.add(new RaycasterPanel());
+            frame.pack();
+            frame.setResizable(false);
+            frame.setLocationRelativeTo(null);
+            frame.setVisible(true);
+        });
+    }
+}
+
+class RaycasterPanel extends JPanel {
+    static final int WIDTH    = 640;
+    static final int HEIGHT   = 480;
+    static final int TEX_SIZE = 64;
+
+    private final int[][] map = {
+        {1,1,1,1,1,1,1,1,1,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,0,2,2,0,0,3,0,0,1},
+        {1,0,2,0,0,0,3,0,0,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,0,0,0,4,4,0,0,0,1},
+        {1,0,0,0,0,0,0,2,0,1},
+        {1,0,3,0,0,0,0,2,0,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,1,1,1,1,1,1,1,1,1},
+    };
+
+    private double posX = 4.5, posY = 4.5;
+    private double dirX = 1, dirY = 0;
+    private double planeX = 0, planeY = 0.66;
+
+    private final BufferedImage frame =
+            new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
+    private final int[] pixels =
+            ((DataBufferInt) frame.getRaster().getDataBuffer()).getData();
+
+    private final int[][] textures = generateTextures();
+
+    private final Set&lt;Integer&gt; keys = new HashSet&lt;&gt;();
+
+    RaycasterPanel() {
+        setPreferredSize(new Dimension(WIDTH, HEIGHT));
+        setFocusable(true);
+        addKeyListener(new KeyAdapter() {
+            @Override public void keyPressed(KeyEvent e)  { keys.add(e.getKeyCode()); }
+            @Override public void keyReleased(KeyEvent e) { keys.remove(e.getKeyCode()); }
+        });
+        new Timer(16, e -&gt; { update(); repaint(); }).start();
+    }
+
+    @Override
+    public void addNotify() {
+        super.addNotify();
+        requestFocusInWindow();
+    }
+
+    private void update() {
+        double moveSpeed = 0.06, rotSpeed = 0.045;
+        if (keys.contains(KeyEvent.VK_W)) move( dirX * moveSpeed,  dirY * moveSpeed);
+        if (keys.contains(KeyEvent.VK_S)) move(-dirX * moveSpeed, -dirY * moveSpeed);
+        if (keys.contains(KeyEvent.VK_A)) move(-planeX * moveSpeed, -planeY * moveSpeed);
+        if (keys.contains(KeyEvent.VK_D)) move( planeX * moveSpeed,  planeY * moveSpeed);
+        if (keys.contains(KeyEvent.VK_LEFT))  rotate( rotSpeed);
+        if (keys.contains(KeyEvent.VK_RIGHT)) rotate(-rotSpeed);
+    }
+
+    private void move(double dx, double dy) {
+        if (map[(int) posY][(int) (posX + dx)] == 0) posX += dx;
+        if (map[(int) (posY + dy)][(int) posX] == 0) posY += dy;
+    }
+
+    private void rotate(double a) {
+        double cos = Math.cos(a), sin = Math.sin(a);
+        double oldDirX = dirX;
+        dirX = dirX * cos - dirY * sin;
+        dirY = oldDirX * sin + dirY * cos;
+        double oldPlaneX = planeX;
+        planeX = planeX * cos - planeY * sin;
+        planeY = oldPlaneX * sin + planeY * cos;
+    }
+
+    @Override
+    protected void paintComponent(Graphics g) {
+        super.paintComponent(g);
+        render();
+        g.drawImage(frame, 0, 0, null);
+    }
+
+    private void render() {
+        int ceiling = rgb(45, 45, 60);
+        int floor   = rgb(60, 55, 50);
+        for (int y = 0; y &lt; HEIGHT; y++) {
+            int base = (y &lt; HEIGHT / 2) ? ceiling : floor;
+            for (int x = 0; x &lt; WIDTH; x++) pixels[y * WIDTH + x] = base;
+        }
+
+        for (int x = 0; x &lt; WIDTH; x++) {
+            double cameraX = 2.0 * x / WIDTH - 1;
+            double rayDirX = dirX + planeX * cameraX;
+            double rayDirY = dirY + planeY * cameraX;
+
+            int mapX = (int) posX, mapY = (int) posY;
+
+            double deltaDistX = (rayDirX == 0) ? 1e30 : Math.abs(1 / rayDirX);
+            double deltaDistY = (rayDirY == 0) ? 1e30 : Math.abs(1 / rayDirY);
+
+            int stepX, stepY;
+            double sideDistX, sideDistY;
+            if (rayDirX &lt; 0) { stepX = -1; sideDistX = (posX - mapX) * deltaDistX; }
+            else             { stepX =  1; sideDistX = (mapX + 1.0 - posX) * deltaDistX; }
+            if (rayDirY &lt; 0) { stepY = -1; sideDistY = (posY - mapY) * deltaDistY; }
+            else             { stepY =  1; sideDistY = (mapY + 1.0 - posY) * deltaDistY; }
+
+            int side = 0;
+            while (true) {
+                if (sideDistX &lt; sideDistY) { sideDistX += deltaDistX; mapX += stepX; side = 0; }
+                else                       { sideDistY += deltaDistY; mapY += stepY; side = 1; }
+                if (map[mapY][mapX] &gt; 0) break;
+            }
+
+            double perpWallDist = (side == 0)
+                    ? (sideDistX - deltaDistX)
+                    : (sideDistY - deltaDistY);
+
+            int lineHeight = (int) (HEIGHT / perpWallDist);
+            int drawStart = Math.max(0, -lineHeight / 2 + HEIGHT / 2);
+            int drawEnd   = Math.min(HEIGHT - 1, lineHeight / 2 + HEIGHT / 2);
+
+            int[] texture = textures[map[mapY][mapX] - 1];
+
+            double wallX = (side == 0)
+                    ? posY + perpWallDist * rayDirY
+                    : posX + perpWallDist * rayDirX;
+            wallX -= Math.floor(wallX);
+
+            int texX = (int) (wallX * TEX_SIZE);
+            if (side == 0 &amp;&amp; rayDirX &gt; 0) texX = TEX_SIZE - texX - 1;
+            if (side == 1 &amp;&amp; rayDirY &lt; 0) texX = TEX_SIZE - texX - 1;
+
+            double step = (double) TEX_SIZE / lineHeight;
+            double texPos = (drawStart - HEIGHT / 2.0 + lineHeight / 2.0) * step;
+
+            for (int y = drawStart; y &lt;= drawEnd; y++) {
+                int texY = (int) texPos &amp; (TEX_SIZE - 1);
+                texPos += step;
+                int color = texture[texY * TEX_SIZE + texX];
+                if (side == 1) color = (color &gt;&gt; 1) &amp; 0x7F7F7F;
+                color = shade(color, perpWallDist);   // fade with distance
+                pixels[y * WIDTH + x] = color;
+            }
+        }
+    }
+
+    // Fade a color toward black as distance grows (cheap distance fog).
+    private int shade(int color, double dist) {
+        double f = 1.0 / (1.0 + dist * dist * 0.04);
+        if (f &gt; 1) f = 1;
+        int r = (int) (((color &gt;&gt; 16) &amp; 0xFF) * f);
+        int g = (int) (((color &gt;&gt; 8)  &amp; 0xFF) * f);
+        int b = (int) ( (color        &amp; 0xFF) * f);
+        return (r &lt;&lt; 16) | (g &lt;&lt; 8) | b;
+    }
+
+    private static int rgb(int r, int g, int b) { return (r &lt;&lt; 16) | (g &lt;&lt; 8) | b; }
+
+    private static int[][] generateTextures() {
+        int n = TEX_SIZE;
+        int[][] tex = new int[4][n * n];
+        for (int y = 0; y &lt; n; y++) {
+            for (int x = 0; x &lt; n; x++) {
+                int i = y * n + x;
+                boolean mortar = (y % 16 == 0) || (((x + (y / 16 % 2) * 8) % 16) == 0);
+                tex[0][i] = mortar ? rgb(40, 30, 30) : rgb(150, 60, 50);
+                int v = (x ^ y) &amp; 0xFF;
+                tex[1][i] = rgb(v / 4, v / 4, 80 + v / 2);
+                boolean edge = x &lt; 2 || y &lt; 2 || x &gt; n - 3 || y &gt; n - 3;
+                tex[2][i] = edge ? rgb(90, 90, 95) : rgb(130, 130, 135);
+                boolean c = (((x / 8) + (y / 8)) % 2) == 0;
+                tex[3][i] = c ? rgb(40, 110, 60) : rgb(30, 80, 45);
+            }
+        }
+        return tex;
+    }
+}</code></pre>
+
+  <h3>Run it</h3>
+  <p>Compile with <code>mvn compile</code> and run <code>Main</code> from IntelliJ.
+  Walk down a corridor with <kbd>W</kbd> and watch the far end sink into darkness. Back
+  up and it brightens again. That depth — appearing and receding as you move — is
+  distance shading at work.</p>
+
+  <div class="try">
+    <div class="callout-body">
+      <span class="tag">Try it</span>
+      <ul>
+        <li><strong>Tune the fog.</strong> Change the <code>0.04</code> in
+        <code>shade</code> to <code>0.02</code> (the world opens up, fog hangs farther
+        back) or <code>0.10</code> (thick, claustrophobic murk where even mid-range
+        walls go dark). Find the mood you like.</li>
+        <li><strong>Fog to blue, not black.</strong> Instead of fading toward
+        <code>(0,0,0)</code>, blend each channel toward a fog color. For blue mist:
+        <code>r = (int)(red * f + 30 * (1 - f))</code> and similarly for green/blue with
+        a higher blue target. Walls then dissolve into haze rather than shadow.</li>
+        <li><strong>Attempt floor casting.</strong> Replace the flat floor band with a
+        textured ground using the technique in the next section. It's the natural next
+        challenge now that you understand per-pixel sampling.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>Going further: true floor casting</h2>
+
+  <p>If you want a textured, perspective-correct floor (and ceiling), here's the shape
+  of it — no full code, just the map so you can build it yourself.</p>
+
+  <p>For every screen pixel <em>below</em> the horizon (<code>y &gt; HEIGHT / 2</code>),
+  you ask: <em>which point on the world floor does this pixel see?</em> The further down
+  the screen a pixel is, the closer to the player that floor point lies. You turn the
+  pixel's vertical position into a <strong>row distance</strong> — something like
+  <code>rowDistance = (0.5 * HEIGHT) / (y - HEIGHT / 2)</code> — the straight-line
+  distance from the camera to the floor strip that row represents.</p>
+
+  <p>Then you find the actual world coordinate. The leftmost column of the screen
+  follows the ray direction <code>dir - plane</code> and the rightmost follows
+  <code>dir + plane</code>; for a given row you walk from the left world point to the
+  right world point by <strong>interpolating between those two ray directions</strong>
+  across the columns. Scale each by <code>rowDistance</code>, add the player position,
+  and you have the world <code>(floorX, floorY)</code> under that pixel. Take the
+  fractional part for the position within a tile, multiply by <code>TEX_SIZE</code>,
+  and sample a floor texture exactly the way we sample walls. Run the same
+  <code>shade(...)</code> over it and the floor fogs into the distance too.</p>
+
+  <p>It's more arithmetic per pixel — which is why we didn't make it the default — but
+  the structure is just "wall texturing, turned on its side." You already have every
+  piece.</p>
+
+  <h2>Where to go next</h2>
+
+  <p>You've built a complete textured raycaster. Here are the directions people usually
+  take it next, roughly easiest to hardest:</p>
+
+  <ul>
+    <li><strong>A minimap overlay.</strong> Draw the <code>map</code> grid and the
+    player's position/direction in a corner with plain <code>Graphics2D</code> calls
+    after <code>g.drawImage(frame, ...)</code>. Great for debugging and cheap to add.</li>
+    <li><strong>Load textures from PNG.</strong> Swap <code>generateTextures()</code>
+    for <code>ImageIO.read(...)</code>, then copy each image's pixels into an
+    <code>int[]</code>. Suddenly you can use real art instead of procedural patterns.</li>
+    <li><strong>Mouse-look.</strong> Add a <code>MouseMotionListener</code>, turn
+    horizontal mouse movement into a <code>rotate(...)</code> call, and recenter the
+    cursor each frame with a <code>Robot</code> for smooth turning.</li>
+    <li><strong>Decouple movement from frame rate.</strong> Right now speed is tied to
+    the 16&nbsp;ms timer. Measure the real elapsed time each frame
+    (<strong>delta-time</strong>) and multiply movement by it, so the game runs the same
+    on any machine.</li>
+    <li><strong>Doors and animated walls.</strong> Give certain tiles a state that slides
+    a wall open over several frames, or scroll a texture's <code>texX</code>/<code>texY</code>
+    offset over time for shimmering surfaces.</li>
+    <li><strong>Billboard sprites.</strong> Enemies and items are flat images always
+    facing the camera. The trick is a <strong>per-column depth buffer</strong>: store
+    each strip's <code>perpWallDist</code> as you draw walls, then sort sprites far-to-near
+    and only draw a sprite column where it's closer than the wall behind it. That depth
+    buffer is the bridge from "renderer" to "game."</li>
+  </ul>
+
+  <p>And that's the series. You started in tutorial 01 with a blank <code>JPanel</code>
+  and a red bar sliding across it, and you've ended with a textured, fogged,
+  walkable first-person world cast one ray per column, pixel by pixel, with nothing but
+  a little trigonometry and a lot of bit math. Every layer — the game loop, the grid
+  map, the DDA, the camera plane, the textures, and now the shading — you understand
+  from the inside, because you built each one yourself. That foundation is exactly what
+  Carmack and Romero were working from in 1992; where you take it from here is up to
+  you. Congratulations, and happy raycasting.</p>
+
+  <nav class="pager">
+    <a class="prev" href="06-textures.html"><span class="dir">‹ Prev</span>06 · Wall Textures</a>
+    <a class="next disabled" href="#"><span class="dir">Next ›</span>🎉 Series complete</a>
+  </nav>
+
+  <footer class="site">
+    Part of the <strong>umasa</strong> learning project · Tutorial 07 of 7 — the end.
+  </footer>
+
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+</body>
+</html>

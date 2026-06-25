@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06 · Wall Textures</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+</head>
+<body>
+
+<div class="topbar">
+  <div class="inner">
+    <a class="home" href="index.html">umasa<span class="dot">.</span>raycaster</a>
+    <span class="spacer"></span>
+    <span class="step">06 / 07</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">Tutorial 06</p>
+    <h1>Wall Textures</h1>
+    <p class="lead">Our walls are flat slabs of color. Real corridors have brick,
+    stone, panels — detail that scrolls past as you walk. To paint that detail we have
+    to abandon <code>drawLine</code> and start writing individual pixels into a
+    framebuffer.</p>
+  </header>
+
+  <p>For the last two tutorials each wall strip was a single
+  <code>g2.drawLine(x, drawStart, x, drawEnd)</code> in one solid color. That was
+  perfect for getting the geometry right, but it has a hard ceiling: a line is
+  <em>one color from top to bottom</em>. A texture, by definition, changes as you go
+  down the strip — mortar, then brick, then mortar again. There is no way to express
+  that with a single line call.</p>
+
+  <p>So this tutorial swaps out the rendering technology. Instead of asking
+  <code>Graphics</code> to draw shapes, we'll allocate our own grid of pixels, write
+  colors into it one at a time, and hand the finished image to Swing once per frame.
+  That one change unlocks textured walls — and sets us up for textured floors and
+  ceilings next time.</p>
+
+  <h2>Why <code>drawLine</code> can't do this</h2>
+
+  <p><code>Graphics</code> is a <em>shape</em> API: lines, rectangles, ovals, each in
+  a single current color. It has <code>setRGB</code>-style per-pixel access only
+  indirectly, and it's slow. To texture a wall we need to decide the color of
+  <strong>every pixel down the strip independently</strong> — pixel <code>y</code>
+  samples a different row of the texture than pixel <code>y+1</code>. That's a
+  per-pixel operation, and the natural home for per-pixel work is a raw array of
+  pixels, not a drawing call.</p>
+
+  <p>The plan: create a <code>BufferedImage</code> of type
+  <code>TYPE_INT_RGB</code>. Internally that image stores its pixels as a single
+  <code>int[]</code>, one <code>int</code> per pixel, packed as <code>0xRRGGBB</code>.
+  We grab a direct reference to that backing array, write our colors straight into it,
+  and then blit the whole image with one <code>g.drawImage</code> call.</p>
+
+  <h2>The framebuffer: a <code>BufferedImage</code> backed by an <code>int[]</code></h2>
+
+  <p>When you create a <code>TYPE_INT_RGB</code> image, its raster's data buffer is a
+  <code>DataBufferInt</code> — and <code>DataBufferInt.getData()</code> hands you the
+  actual <code>int[]</code> the image is drawing from. Mutating that array <em>is</em>
+  mutating the image. No copying, no method-call overhead per pixel.</p>
+
+  <span class="filename">framebuffer fields + blit</span>
+<pre><code class="language-java">// Off-screen framebuffer; we write 0xRRGGBB ints straight into `pixels`.
+private final BufferedImage frame =
+        new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
+private final int[] pixels =
+        ((DataBufferInt) frame.getRaster().getDataBuffer()).getData();
+
+@Override
+protected void paintComponent(Graphics g) {
+    super.paintComponent(g);
+    render();                      // fill `pixels` for this frame
+    g.drawImage(frame, 0, 0, null);// blit the whole image at once
+}</code></pre>
+
+  <p>A pixel at column <code>x</code>, row <code>y</code> lives at index
+  <code>y * WIDTH + x</code> — the image is stored row by row (row-major), so we
+  flatten the 2D coordinate into the 1D array ourselves.</p>
+
+  <div class="note">
+    <div class="callout-body">
+      <span class="tag">Why direct array access is fast</span>
+      <code>BufferedImage.setRGB(x, y, color)</code> works, but it goes through bounds
+      checks, color-model conversion, and a method call <em>for every single pixel</em>.
+      At 640×480 that's over 300,000 calls per frame. Writing into the
+      <code>DataBufferInt</code>'s backing <code>int[]</code> is a plain array store —
+      the JIT compiles it to about as fast as memory gets. This is the standard trick
+      for software renderers in Java, and it's the difference between a smooth 60 fps
+      and a slideshow.
+    </div>
+  </div>
+
+  <h2>Colors as a single <code>int</code></h2>
+
+  <p><code>TYPE_INT_RGB</code> packs red, green, and blue into one 32-bit integer:
+  bits 16–23 are red, 8–15 are green, 0–7 are blue. To build one you shift each
+  channel into place and OR them together:</p>
+
+  <span class="filename">the rgb() helper</span>
+<pre><code class="language-java">private static int rgb(int r, int g, int b) { return (r &lt;&lt; 16) | (g &lt;&lt; 8) | b; }</code></pre>
+
+  <p><code>r &lt;&lt; 16</code> slides red up into the top byte, <code>g &lt;&lt; 8</code>
+  puts green in the middle, and blue stays in the low byte. The <code>|</code> merges
+  the three non-overlapping bytes into one <code>0xRRGGBB</code> value. To <em>read</em>
+  a channel back you'd shift the other way and mask, e.g. red is
+  <code>(color &gt;&gt; 16) &amp; 0xFF</code> — we'll use that masking idea for the
+  side-darkening trick later.</p>
+
+  <h2>Procedural textures (no image files needed)</h2>
+
+  <p>We could ship PNG files and load them, but for a learning project it's cleaner —
+  and more instructive — to <em>generate</em> textures in code. We'll make four
+  64×64 patterns, each a flat <code>int[]</code> of <code>TEX_SIZE * TEX_SIZE</code>
+  packed colors, stored as <code>textures[i][texY * TEX_SIZE + texX]</code>.</p>
+
+  <p><code>TEX_SIZE</code> being <strong>a power of two (64)</strong> is deliberate.
+  When we sample a texture we'll often produce a coordinate that runs off the edge and
+  needs to wrap. For a power of two, <code>coord &amp; (TEX_SIZE - 1)</code> is exactly
+  <code>coord % TEX_SIZE</code> for non-negative numbers — because <code>64 - 1 = 63
+  = 0b111111</code>, and ANDing keeps only the low 6 bits. A bitwise AND is faster than
+  a division-based modulo and never trips over the sign of the operand.</p>
+
+  <span class="filename">generateTextures()</span>
+<pre><code class="language-java">// Build four 64x64 procedural textures so we need no image files.
+private static int[][] generateTextures() {
+    int n = TEX_SIZE;
+    int[][] tex = new int[4][n * n];
+    for (int y = 0; y &lt; n; y++) {
+        for (int x = 0; x &lt; n; x++) {
+            int i = y * n + x;
+            // 0: red brick with mortar lines
+            boolean mortar = (y % 16 == 0) || (((x + (y / 16 % 2) * 8) % 16) == 0);
+            tex[0][i] = mortar ? rgb(40, 30, 30) : rgb(150, 60, 50);
+            // 1: blue stone (XOR pattern)
+            int v = (x ^ y) &amp; 0xFF;
+            tex[1][i] = rgb(v / 4, v / 4, 80 + v / 2);
+            // 2: gray panel with a darker border
+            boolean edge = x &lt; 2 || y &lt; 2 || x &gt; n - 3 || y &gt; n - 3;
+            tex[2][i] = edge ? rgb(90, 90, 95) : rgb(130, 130, 135);
+            // 3: green checker
+            boolean c = (((x / 8) + (y / 8)) % 2) == 0;
+            tex[3][i] = c ? rgb(40, 110, 60) : rgb(30, 80, 45);
+        }
+    }
+    return tex;
+}</code></pre>
+
+  <p>Each pattern is just arithmetic on the pixel's <code>(x, y)</code>. The brick
+  offsets alternate rows by 8 so courses are staggered. The stone uses
+  <code>(x ^ y) &amp; 0xFF</code> — the exclusive-OR of the coordinates makes that
+  classic diagonal interference pattern, and the <code>&amp; 0xFF</code> keeps it in
+  0–255. The panel darkens a 2-pixel border; the checker flips every 8 pixels.</p>
+
+  <h2>Mapping a texture onto a strip</h2>
+
+  <p>The DDA raycast is unchanged from tutorial 04 — it still gives us
+  <code>perpWallDist</code>, the <code>side</code> that was hit, and
+  <code>lineHeight</code>. The new work begins after we know where the wall is. Three
+  questions: <em>which texture column</em>, <em>which texture rows</em>, and
+  <em>how dark</em>.</p>
+
+  <h3>1. Where along the wall did the ray hit? (<code>wallX</code>)</h3>
+
+  <p>A wall cell is one unit square. We need the fractional position 0..1 across the
+  face the ray struck — that becomes the horizontal texture coordinate. We get it by
+  computing the exact hit point and keeping only its fractional part:</p>
+
+  <span class="filename">texture column</span>
+<pre><code class="language-java">// Where along the wall face (0..1) did the ray hit?
+double wallX = (side == 0)
+        ? posY + perpWallDist * rayDirY
+        : posX + perpWallDist * rayDirX;
+wallX -= Math.floor(wallX);
+
+int texX = (int) (wallX * TEX_SIZE);
+if (side == 0 &amp;&amp; rayDirX &gt; 0) texX = TEX_SIZE - texX - 1;
+if (side == 1 &amp;&amp; rayDirY &lt; 0) texX = TEX_SIZE - texX - 1;</code></pre>
+
+  <p>If the ray hit a vertical (x-side) wall, the hit slides along the
+  <code>Y</code> axis, so <code>wallX</code> comes from <code>posY</code>; for a
+  horizontal (y-side) wall it comes from <code>posX</code>. Subtracting
+  <code>Math.floor(wallX)</code> throws away the whole-number cell index and leaves
+  the 0..1 offset within the cell. Multiply by <code>TEX_SIZE</code> to get a column
+  <code>texX</code> in 0..63.</p>
+
+  <p>The two <code>if</code> flips fix mirroring. Depending on which way the ray was
+  traveling when it hit a face, the natural <code>texX</code> runs backwards, and the
+  texture would appear flipped relative to the wall on the opposite side of the same
+  corridor. Reversing <code>texX</code> on those cases (<code>TEX_SIZE - texX - 1</code>)
+  keeps every wall facing the "same way."</p>
+
+  <h3>2. Walking down the strip (affine vertical stepping)</h3>
+
+  <p>The strip on screen spans from <code>drawStart</code> to <code>drawEnd</code> and
+  must show all <code>TEX_SIZE</code> rows of the texture column. So as we move down by
+  one screen pixel, the texture row advances by
+  <code>step = TEX_SIZE / lineHeight</code>. A near wall has a huge
+  <code>lineHeight</code>, so <code>step</code> is tiny (we linger on each texture
+  row); a far wall has a small <code>lineHeight</code>, so <code>step</code> is large
+  (we skip rows). This linear walk is <strong>affine</strong> texture mapping — cheap
+  and, for flat walls perpendicular to the view, exactly correct.</p>
+
+  <span class="filename">the per-strip sampling loop</span>
+<pre><code class="language-java">// Step the texture-Y as we walk down the screen strip.
+double step = (double) TEX_SIZE / lineHeight;
+double texPos = (drawStart - HEIGHT / 2.0 + lineHeight / 2.0) * step;
+
+for (int y = drawStart; y &lt;= drawEnd; y++) {
+    int texY = (int) texPos &amp; (TEX_SIZE - 1);
+    texPos += step;
+    int color = texture[texY * TEX_SIZE + texX];
+    if (side == 1) color = (color &gt;&gt; 1) &amp; 0x7F7F7F;  // darken y-sides
+    pixels[y * WIDTH + x] = color;
+}</code></pre>
+
+  <p>Why does <code>texPos</code> start with that expression instead of at 0? When a
+  wall is very close, <code>lineHeight</code> is taller than the screen and
+  <code>drawStart</code> gets clamped to 0 — the top of the strip is off-screen. The
+  texture still has to be sampled <em>as if</em> the strip started above the screen,
+  or the texture would appear to slide. The formula
+  <code>(drawStart - HEIGHT/2 + lineHeight/2) * step</code> rewinds
+  <code>texPos</code> to the correct row for whatever <code>drawStart</code> actually
+  is — zero offset when the strip fits, a positive offset when it's been clipped.</p>
+
+  <p>Inside the loop, <code>(int) texPos &amp; (TEX_SIZE - 1)</code> turns the running
+  fractional position into an integer row and wraps it safely into 0..63. Then we read
+  the packed color at <code>texY * TEX_SIZE + texX</code> and store it into the
+  framebuffer at <code>y * WIDTH + x</code>.</p>
+
+  <h3>3. Darkening y-side walls — now with bit math</h3>
+
+  <p>In tutorials past we shaded north/south faces darker than east/west to fake a
+  light direction. We did it by halving the <code>Color</code>'s components. With packed
+  ints we can do all three channels in one stroke:</p>
+
+  <span class="filename">side darkening</span>
+<pre><code class="language-java">if (side == 1) color = (color &gt;&gt; 1) &amp; 0x7F7F7F;</code></pre>
+
+  <p><code>color &gt;&gt; 1</code> shifts every bit right one place — that halves the
+  whole number, which roughly halves each channel. But the bottom bit of red can bleed
+  into the top bit of green, so we mask with <code>0x7F7F7F</code>
+  (<code>0111&nbsp;1111</code> in each byte) to clear that stray high bit per channel.
+  The result: every channel halved, cleanly, with two operations.</p>
+
+  <figure>
+<pre class="diagram">          64x64 texture                sampled into a strip
+        (one column, texX)         (step = TEX_SIZE / lineHeight)
+
+        texY 0 ┌─┐                 NEAR wall              FAR wall
+             1 │░│  drawStart  ►   ┌─┐ y    drawStart ►   ┌─┐ y
+             2 │▒│                 │░│ step≈0.3           │▒│ step≈4
+             3 │▓│   each texY     │░│  (rows             │█│  (rows
+             . │█│   maps to       │░│   repeat,          │░│   skipped,
+             . │▓│   many / few    │▒│   tall strip)      .   short strip)
+        texY63 └─┘   screen rows   │▒│                    └─┘
+                                   │▓│ drawEnd ►
+                     texPos walks  │▓│
+                     down by step  │█│
+                                   └─┘ drawEnd ►</pre>
+    <figcaption>One texture column feeds every strip. A near wall stretches 64 texture
+    rows over hundreds of screen pixels (tiny <code>step</code>); a far wall crams them
+    into a few (big <code>step</code>).</figcaption>
+  </figure>
+
+  <h2>The whole renderer</h2>
+
+  <p>Here is the full program. Movement, rotation, and input handling are <em>identical
+  to tutorial 05</em> — only <code>render()</code> changed, plus the new framebuffer
+  fields and <code>generateTextures()</code>.</p>
+
+  <span class="filename">src/main/java/org/example/Main.java</span>
+<pre><code class="language-java">package org.example;
+
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
+import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+import java.util.HashSet;
+import java.util.Set;
+
+public class Main {
+    static void main() {
+        SwingUtilities.invokeLater(() -&gt; {
+            JFrame frame = new JFrame("Umasa Raycaster");
+            frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+            frame.add(new RaycasterPanel());
+            frame.pack();
+            frame.setResizable(false);
+            frame.setLocationRelativeTo(null);
+            frame.setVisible(true);
+        });
+    }
+}
+
+class RaycasterPanel extends JPanel {
+    static final int WIDTH    = 640;
+    static final int HEIGHT   = 480;
+    static final int TEX_SIZE = 64;   // texture is 64x64 (a power of two)
+
+    private final int[][] map = {
+        {1,1,1,1,1,1,1,1,1,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,0,2,2,0,0,3,0,0,1},
+        {1,0,2,0,0,0,3,0,0,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,0,0,0,4,4,0,0,0,1},
+        {1,0,0,0,0,0,0,2,0,1},
+        {1,0,3,0,0,0,0,2,0,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,1,1,1,1,1,1,1,1,1},
+    };
+
+    private double posX = 4.5, posY = 4.5;
+    private double dirX = 1, dirY = 0;
+    private double planeX = 0, planeY = 0.66;
+
+    // Off-screen framebuffer; we write 0xRRGGBB ints straight into `pixels`.
+    private final BufferedImage frame =
+            new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
+    private final int[] pixels =
+            ((DataBufferInt) frame.getRaster().getDataBuffer()).getData();
+
+    // textures[i] is a TEX_SIZE*TEX_SIZE array of 0xRRGGBB ints.
+    private final int[][] textures = generateTextures();
+
+    private final Set&lt;Integer&gt; keys = new HashSet&lt;&gt;();
+
+    RaycasterPanel() {
+        setPreferredSize(new Dimension(WIDTH, HEIGHT));
+        setFocusable(true);
+        addKeyListener(new KeyAdapter() {
+            @Override public void keyPressed(KeyEvent e)  { keys.add(e.getKeyCode()); }
+            @Override public void keyReleased(KeyEvent e) { keys.remove(e.getKeyCode()); }
+        });
+        new Timer(16, e -&gt; { update(); repaint(); }).start();
+    }
+
+    @Override
+    public void addNotify() {
+        super.addNotify();
+        requestFocusInWindow();
+    }
+
+    private void update() {
+        double moveSpeed = 0.06, rotSpeed = 0.045;
+        if (keys.contains(KeyEvent.VK_W)) move( dirX * moveSpeed,  dirY * moveSpeed);
+        if (keys.contains(KeyEvent.VK_S)) move(-dirX * moveSpeed, -dirY * moveSpeed);
+        if (keys.contains(KeyEvent.VK_A)) move(-planeX * moveSpeed, -planeY * moveSpeed);
+        if (keys.contains(KeyEvent.VK_D)) move( planeX * moveSpeed,  planeY * moveSpeed);
+        if (keys.contains(KeyEvent.VK_LEFT))  rotate( rotSpeed);
+        if (keys.contains(KeyEvent.VK_RIGHT)) rotate(-rotSpeed);
+    }
+
+    private void move(double dx, double dy) {
+        if (map[(int) posY][(int) (posX + dx)] == 0) posX += dx;
+        if (map[(int) (posY + dy)][(int) posX] == 0) posY += dy;
+    }
+
+    private void rotate(double a) {
+        double cos = Math.cos(a), sin = Math.sin(a);
+        double oldDirX = dirX;
+        dirX = dirX * cos - dirY * sin;
+        dirY = oldDirX * sin + dirY * cos;
+        double oldPlaneX = planeX;
+        planeX = planeX * cos - planeY * sin;
+        planeY = oldPlaneX * sin + planeY * cos;
+    }
+
+    @Override
+    protected void paintComponent(Graphics g) {
+        super.paintComponent(g);
+        render();
+        g.drawImage(frame, 0, 0, null);
+    }
+
+    private void render() {
+        // Flat ceiling (top) and floor (bottom) for now.
+        int ceiling = rgb(45, 45, 60);
+        int floor   = rgb(60, 55, 50);
+        for (int y = 0; y &lt; HEIGHT; y++) {
+            int base = (y &lt; HEIGHT / 2) ? ceiling : floor;
+            for (int x = 0; x &lt; WIDTH; x++) pixels[y * WIDTH + x] = base;
+        }
+
+        for (int x = 0; x &lt; WIDTH; x++) {
+            double cameraX = 2.0 * x / WIDTH - 1;
+            double rayDirX = dirX + planeX * cameraX;
+            double rayDirY = dirY + planeY * cameraX;
+
+            int mapX = (int) posX, mapY = (int) posY;
+
+            double deltaDistX = (rayDirX == 0) ? 1e30 : Math.abs(1 / rayDirX);
+            double deltaDistY = (rayDirY == 0) ? 1e30 : Math.abs(1 / rayDirY);
+
+            int stepX, stepY;
+            double sideDistX, sideDistY;
+            if (rayDirX &lt; 0) { stepX = -1; sideDistX = (posX - mapX) * deltaDistX; }
+            else             { stepX =  1; sideDistX = (mapX + 1.0 - posX) * deltaDistX; }
+            if (rayDirY &lt; 0) { stepY = -1; sideDistY = (posY - mapY) * deltaDistY; }
+            else             { stepY =  1; sideDistY = (mapY + 1.0 - posY) * deltaDistY; }
+
+            int side = 0;
+            while (true) {
+                if (sideDistX &lt; sideDistY) { sideDistX += deltaDistX; mapX += stepX; side = 0; }
+                else                       { sideDistY += deltaDistY; mapY += stepY; side = 1; }
+                if (map[mapY][mapX] &gt; 0) break;
+            }
+
+            double perpWallDist = (side == 0)
+                    ? (sideDistX - deltaDistX)
+                    : (sideDistY - deltaDistY);
+
+            int lineHeight = (int) (HEIGHT / perpWallDist);
+            int drawStart = Math.max(0, -lineHeight / 2 + HEIGHT / 2);
+            int drawEnd   = Math.min(HEIGHT - 1, lineHeight / 2 + HEIGHT / 2);
+
+            // --- texture mapping ---
+            int[] texture = textures[map[mapY][mapX] - 1];
+
+            // Where along the wall face (0..1) did the ray hit?
+            double wallX = (side == 0)
+                    ? posY + perpWallDist * rayDirY
+                    : posX + perpWallDist * rayDirX;
+            wallX -= Math.floor(wallX);
+
+            int texX = (int) (wallX * TEX_SIZE);
+            if (side == 0 &amp;&amp; rayDirX &gt; 0) texX = TEX_SIZE - texX - 1;
+            if (side == 1 &amp;&amp; rayDirY &lt; 0) texX = TEX_SIZE - texX - 1;
+
+            // Step the texture-Y as we walk down the screen strip.
+            double step = (double) TEX_SIZE / lineHeight;
+            double texPos = (drawStart - HEIGHT / 2.0 + lineHeight / 2.0) * step;
+
+            for (int y = drawStart; y &lt;= drawEnd; y++) {
+                int texY = (int) texPos &amp; (TEX_SIZE - 1);
+                texPos += step;
+                int color = texture[texY * TEX_SIZE + texX];
+                if (side == 1) color = (color &gt;&gt; 1) &amp; 0x7F7F7F;  // darken y-sides
+                pixels[y * WIDTH + x] = color;
+            }
+        }
+    }
+
+    private static int rgb(int r, int g, int b) { return (r &lt;&lt; 16) | (g &lt;&lt; 8) | b; }
+
+    // Build four 64x64 procedural textures so we need no image files.
+    private static int[][] generateTextures() {
+        int n = TEX_SIZE;
+        int[][] tex = new int[4][n * n];
+        for (int y = 0; y &lt; n; y++) {
+            for (int x = 0; x &lt; n; x++) {
+                int i = y * n + x;
+                // 0: red brick with mortar lines
+                boolean mortar = (y % 16 == 0) || (((x + (y / 16 % 2) * 8) % 16) == 0);
+                tex[0][i] = mortar ? rgb(40, 30, 30) : rgb(150, 60, 50);
+                // 1: blue stone (XOR pattern)
+                int v = (x ^ y) &amp; 0xFF;
+                tex[1][i] = rgb(v / 4, v / 4, 80 + v / 2);
+                // 2: gray panel with a darker border
+                boolean edge = x &lt; 2 || y &lt; 2 || x &gt; n - 3 || y &gt; n - 3;
+                tex[2][i] = edge ? rgb(90, 90, 95) : rgb(130, 130, 135);
+                // 3: green checker
+                boolean c = (((x / 8) + (y / 8)) % 2) == 0;
+                tex[3][i] = c ? rgb(40, 110, 60) : rgb(30, 80, 45);
+            }
+        }
+        return tex;
+    }
+}</code></pre>
+
+  <div class="warn">
+    <div class="callout-body">
+      <span class="tag">Map values index textures[value − 1]</span>
+      Look at <code>textures[map[mapY][mapX] - 1]</code>. A map cell holding
+      <code>1</code> uses <code>textures[0]</code>, a <code>2</code> uses
+      <code>textures[1]</code>, and so on. We only generate <strong>four</strong>
+      textures (indices 0–3), so map values must stay in <strong>1–4</strong>. Put a
+      <code>5</code> in the map without adding a fifth texture and the ray that hits it
+      will do <code>textures[4]</code> → <code>ArrayIndexOutOfBoundsException</code>,
+      crashing mid-frame. Every distinct wall value needs a matching texture.
+    </div>
+  </div>
+
+  <h3>Run it</h3>
+  <p>Compile with <code>mvn compile</code> and run <code>Main</code> from IntelliJ.
+  Walk around with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> and turn with the
+  arrow keys. The walls now wear brick, stone, panel, and checker patterns that scroll
+  correctly as you move, and north/south faces are visibly darker than east/west ones.</p>
+
+  <div class="insight">
+    <div class="callout-body">
+      <span class="tag">★ Insight</span>
+      <ul>
+        <li><strong>The framebuffer is the unlock, not the textures.</strong> Writing
+        directly into a <code>DataBufferInt</code>'s <code>int[]</code> instead of
+        calling <code>setRGB</code> per pixel is what makes per-pixel rendering viable
+        at 60 fps — it sidesteps bounds checks and color-model conversion on every one
+        of 300k+ pixels.</li>
+        <li><strong>Power-of-two sizes make wrapping free.</strong> Because
+        <code>TEX_SIZE</code> is 64, <code>coord &amp; (TEX_SIZE - 1)</code> wraps a
+        coordinate into 0..63 with a single AND — no modulo, no sign worries. This is
+        why texture dimensions are almost always powers of two.</li>
+        <li><strong>Affine stepping is a linear walk.</strong> One
+        <code>step = TEX_SIZE / lineHeight</code> and a running <code>texPos += step</code>
+        is all it takes to stretch or squash a column down the strip. It's exact for
+        view-perpendicular flat walls — the perspective correction floors and ramps
+        would need comes later.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="try">
+    <div class="callout-body">
+      <span class="tag">Try it</span>
+      <ul>
+        <li>Edit a pattern in <code>generateTextures()</code> — change the brick mortar
+        spacing from <code>16</code> to <code>8</code>, or swap the stone's blue tint to
+        a green one. Watch the change appear on every wall with that value.</li>
+        <li>Bump <code>TEX_SIZE</code> to <code>128</code>. Everything still works
+        because the wrap mask <code>(TEX_SIZE - 1)</code> and the texture loops are all
+        written in terms of <code>TEX_SIZE</code> — that's why we never hard-coded
+        <code>63</code> or <code>64</code> anywhere.</li>
+        <li>Add a fifth texture: make <code>generateTextures()</code> return a
+        <code>new int[5][n * n]</code>, fill <code>tex[4]</code> with a new pattern, then
+        drop a <code>5</code> into the map. (Recall the <span class="tag"
+        style="display:inline">warning</span> above — the array size and the map values
+        must agree.)</li>
+      </ul>
+    </div>
+  </div>
+
+  <p>The walls look like a real place now. But the floor and ceiling are still two flat
+  bands of color — the giveaway that this is a fake 3D world. Next we'll texture the
+  floor and ceiling per-pixel too, and add proper distance-based shading so far-off
+  surfaces fade into the dark.</p>
+
+  <nav class="pager">
+    <a class="prev" href="05-movement.html"><span class="dir">‹ Prev</span>05 · Movement &amp; Collision</a>
+    <a class="next" href="07-floor-ceiling.html"><span class="dir">Next ›</span>07 · Floor, Ceiling &amp; Shading</a>
+  </nav>
+
+  <footer class="site">
+    Part of the <strong>umasa</strong> learning project · Tutorial 06 of 7.
+  </footer>
+
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+</body>
+</html>

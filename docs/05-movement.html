@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05 · Movement &amp; Collision</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+</head>
+<body>
+
+<div class="topbar">
+  <div class="inner">
+    <a class="home" href="index.html">umasa<span class="dot">.</span>raycaster</a>
+    <span class="spacer"></span>
+    <span class="step">05 / 07</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">Tutorial 05</p>
+    <h1>Movement &amp; Collision</h1>
+    <p class="lead">Tutorial 04 left us standing in a frozen 3D scene — beautiful,
+    but you can't walk through it. Now we wake the camera up: read the keyboard,
+    move and turn with vector math, and stop the player from strolling through
+    solid walls.</p>
+  </header>
+
+  <p>So far we have two halves that have never met. Tutorial 01 gave us a
+  <strong>game loop</strong> — a <code>javax.swing.Timer</code> firing ~60 times a
+  second, calling <code>update()</code> then <code>repaint()</code>. Tutorial 04
+  gave us a <strong>renderer</strong> — a column-by-column raycaster that draws the
+  world from wherever <code>posX/posY/dirX/dirY/planeX/planeY</code> happen to be.
+  But those camera fields never changed, so every frame looked identical.</p>
+
+  <p>This tutorial wires the loop into the camera. We'll capture key presses, run a
+  per-frame <code>update()</code> that nudges the camera vectors, and add a small
+  collision check so walls actually stop you. By the end you can walk around your
+  level.</p>
+
+  <h2>Don't act inside <code>keyPressed</code> — collect keys instead</h2>
+
+  <p>The tempting first move is: when the user presses <kbd>W</kbd>, walk forward
+  right there inside <code>keyPressed</code>. It seems direct, but it fights you in
+  two ways.</p>
+
+  <p>First, <strong>key repeat</strong>. Hold a key down and the OS doesn't fire a
+  steady stream of events — it fires one, pauses for the system "repeat delay"
+  (often half a second), then starts repeating at the system repeat <em>rate</em>.
+  That cadence has nothing to do with your 60&nbsp;fps loop, so movement stutters:
+  one step, a pause, then a rattle of steps.</p>
+
+  <p>Second, <strong>one key at a time</strong>. Key-repeat events are serialized by
+  the OS, so leaning on <kbd>W</kbd> and <kbd>D</kbd> together to move diagonally
+  doesn't combine cleanly — you tend to get whichever key repeated last.</p>
+
+  <p>The fix is the <strong>pressed-keys set</strong>: keep a
+  <code>Set&lt;Integer&gt;</code> of the key codes that are <em>currently held</em>.
+  On <code>keyPressed</code> you add the code; on <code>keyReleased</code> you remove
+  it. The handlers do almost nothing — they just record state. Then once per frame,
+  inside <code>update()</code>, you <em>poll</em> the set and apply movement for
+  every key that's down.</p>
+
+  <span class="filename">the pressed-keys set</span>
+<pre><code class="language-java">private final Set&lt;Integer&gt; keys = new HashSet&lt;&gt;();
+
+addKeyListener(new KeyAdapter() {
+    @Override public void keyPressed(KeyEvent e)  { keys.add(e.getKeyCode()); }
+    @Override public void keyReleased(KeyEvent e) { keys.remove(e.getKeyCode()); }
+});</code></pre>
+
+  <p>Because the set reflects reality at the exact instant you read it, three keys
+  held at once give you three contributions in one frame — smooth, simultaneous,
+  diagonal motion. And because movement happens in the loop, its speed is governed
+  by <em>your</em> frame rate, not the OS key-repeat rate.</p>
+
+  <div class="note">
+    <div class="callout-body">
+      <span class="tag">KeyListener vs. Key Bindings</span>
+      We use a <code>KeyListener</code> (via <code>KeyAdapter</code>) because it's the
+      most direct thing to read. The more robust Swing approach is
+      <strong>Key Bindings</strong> — registering keystrokes in a component's
+      <code>InputMap</code> and the matching <code>Action</code>s in its
+      <code>ActionMap</code>. Key Bindings don't depend on the component holding
+      keyboard focus, which sidesteps the focus gotcha below entirely. For a
+      single full-window game panel a <code>KeyListener</code> is fine and clearer;
+      just know the alternative exists when focus gets fiddly.
+    </div>
+  </div>
+
+  <h2>The focus gotcha</h2>
+
+  <p>Here's the trap that bites everyone the first time: you wire up a perfect
+  <code>KeyListener</code>, run the program, mash <kbd>W</kbd>… and nothing happens.
+  The code isn't broken — the panel just isn't <em>receiving</em> the key events.</p>
+
+  <p>A Swing component only gets key events if it is both <strong>focusable</strong>
+  and currently <strong>holds the keyboard focus</strong>. A plain
+  <code>JPanel</code> is not focusable by default, so first we flip that on with
+  <code>setFocusable(true)</code>. But being <em>able</em> to take focus isn't the
+  same as <em>having</em> it — when the window opens, focus may land elsewhere. So we
+  also override <code>addNotify()</code> (called when the panel is attached to the
+  window) and request focus there:</p>
+
+  <span class="filename">claiming keyboard focus</span>
+<pre><code class="language-java">@Override
+public void addNotify() {
+    super.addNotify();
+    requestFocusInWindow();   // make sure key events reach this panel
+}</code></pre>
+
+  <div class="warn">
+    <div class="callout-body">
+      <span class="tag">If the keys do nothing</span>
+      The panel doesn't have focus. Make sure you called
+      <code>setFocusable(true)</code> in the constructor and
+      <code>requestFocusInWindow()</code> once the panel is on screen. If it's still
+      dead, <strong>click on the game window</strong> to hand it focus, then try
+      again. (This is exactly the headache Key Bindings avoid.)
+    </div>
+  </div>
+
+  <h2>Update, then draw — again</h2>
+
+  <p>Remember the split from tutorial 01: the timer's job is to <em>change state</em>,
+  and <code>paintComponent</code>'s job is to <em>render whatever state exists</em>.
+  Back then "update" was a toy counter. Now it grows into a real
+  <code>update()</code> method that reads the keys and moves the camera:</p>
+
+  <span class="filename">the loop, fully grown</span>
+<pre><code class="language-java">new Timer(16, e -&gt; { update(); repaint(); }).start();</code></pre>
+
+  <p>Every 16&nbsp;ms: <code>update()</code> polls the held keys and adjusts the
+  camera vectors; <code>repaint()</code> asks Swing to redraw from the new vectors.
+  The raycaster from tutorial 04 is untouched — it just keeps drawing "wherever the
+  camera is," and now the camera moves.</p>
+
+  <h2>Moving: forward, back, and strafe</h2>
+
+  <p>The camera carries a <strong>direction vector</strong> <code>(dirX, dirY)</code>
+  — a unit vector pointing where you face. Walking forward is simply stepping a small
+  distance along that vector; walking backward steps the opposite way:</p>
+
+  <span class="filename">forward / back</span>
+<pre><code class="language-java">if (keys.contains(KeyEvent.VK_W)) move( dirX * moveSpeed,  dirY * moveSpeed);
+if (keys.contains(KeyEvent.VK_S)) move(-dirX * moveSpeed, -dirY * moveSpeed);</code></pre>
+
+  <p><strong>Strafing</strong> — sidestepping without turning — means moving
+  <em>perpendicular</em> to where you face. We already have a perpendicular vector
+  lying around: the camera plane <code>(planeX, planeY)</code>, which by construction
+  is at 90° to the direction (it spans the screen left-to-right). So strafing is just
+  moving along the plane vector instead of the direction vector:</p>
+
+  <span class="filename">strafe along the camera plane</span>
+<pre><code class="language-java">if (keys.contains(KeyEvent.VK_A)) move(-planeX * moveSpeed, -planeY * moveSpeed);
+if (keys.contains(KeyEvent.VK_D)) move( planeX * moveSpeed,  planeY * moveSpeed);</code></pre>
+
+  <h2>Turning: rotate <em>both</em> vectors</h2>
+
+  <p>To look left or right we rotate the camera. In 2-D, rotating a vector
+  <code>(x, y)</code> by angle <code>a</code> uses the rotation matrix:</p>
+
+  <figure>
+    <pre class="diagram">[ x' ]   [ cos a   -sin a ] [ x ]
+[ y' ] = [ sin a    cos a ] [ y ]
+
+x' = x·cos a − y·sin a
+y' = x·sin a + y·cos a</pre>
+    <figcaption>The 2-D rotation matrix, written out as two assignments.</figcaption>
+  </figure>
+
+  <p>Here's the subtle part: it is not enough to rotate the direction vector. The
+  camera plane <strong>must rotate by the same angle</strong>. The plane defines your
+  field of view — it's the line across which rays fan out. If you spin
+  <code>dir</code> but leave <code>plane</code> pointing the old way, the FOV no longer
+  straddles your facing direction symmetrically: the image shears and stretches as you
+  turn. Rotate them together and they stay perpendicular, so the view turns rigidly,
+  like your whole head pivoting.</p>
+
+  <span class="filename">rotate dir and plane together</span>
+<pre><code class="language-java">private void rotate(double a) {
+    double cos = Math.cos(a), sin = Math.sin(a);
+    double oldDirX = dirX;
+    dirX = dirX * cos - dirY * sin;
+    dirY = oldDirX * sin + dirY * cos;
+    double oldPlaneX = planeX;
+    planeX = planeX * cos - planeY * sin;
+    planeY = oldPlaneX * sin + planeY * cos;
+}</code></pre>
+
+  <div class="warn">
+    <div class="callout-body">
+      <span class="tag">Save the old X first</span>
+      Notice <code>oldDirX</code> and <code>oldPlaneX</code>. The second line of each
+      pair needs the <em>original</em> X, but the first line already overwrote
+      <code>dirX</code>/<code>planeX</code>. Stash the old value before clobbering it,
+      or your rotation quietly comes out wrong.
+    </div>
+  </div>
+
+  <h2>Collision: slide, don't stick</h2>
+
+  <p>If we just added the deltas straight to <code>posX/posY</code>, the player would
+  glide right through walls. We need to refuse a move into a solid cell. The naïve
+  version — "if the destination cell is a wall, cancel the whole move" — works, but it
+  feels awful: graze a wall while moving diagonally and you stop dead, glued in place.</p>
+
+  <p>The trick is to check <strong>each axis independently</strong>. Test the X move
+  against the map using the new X but the <em>current</em> Y; commit it only if that
+  cell is empty. Then separately test the Y move using the <em>current</em> X. If only
+  one axis is blocked, the other still goes through — so you <strong>slide along</strong>
+  the wall instead of sticking to it:</p>
+
+  <span class="filename">axis-separated collision</span>
+<pre><code class="language-java">private void move(double dx, double dy) {
+    if (map[(int) posY][(int) (posX + dx)] == 0) posX += dx;
+    if (map[(int) (posY + dy)][(int) posX] == 0) posY += dy;
+}</code></pre>
+
+  <p>Remember the map convention: <code>posX</code> is the column, <code>posY</code> is
+  the row, and we look up <code>map[(int) posY][(int) posX]</code>. A value of
+  <code>0</code> is empty floor; anything <code>&gt; 0</code> is a wall. Truncating with
+  <code>(int)</code> turns the continuous position into the grid cell it sits in.</p>
+
+  <h2>The full file</h2>
+
+  <p>Here is <code>RaycasterPanel</code> with movement, rotation, and collision folded
+  into the tutorial-04 renderer. The constructor sets up the key set and the timer; the
+  loop calls <code>update()</code> then <code>repaint()</code>; and
+  <code>paintComponent</code> is the DDA raycaster you already know, now drawing a scene
+  that finally moves.</p>
+
+  <span class="filename">src/main/java/org/example/Main.java</span>
+<pre><code class="language-java">package org.example;
+
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
+import java.util.HashSet;
+import java.util.Set;
+
+public class Main {
+    static void main() {
+        SwingUtilities.invokeLater(() -&gt; {
+            JFrame frame = new JFrame("Umasa Raycaster");
+            frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+            frame.add(new RaycasterPanel());
+            frame.pack();
+            frame.setResizable(false);
+            frame.setLocationRelativeTo(null);
+            frame.setVisible(true);
+        });
+    }
+}
+
+class RaycasterPanel extends JPanel {
+    static final int WIDTH  = 640;
+    static final int HEIGHT = 480;
+
+    private final int[][] map = {
+        {1,1,1,1,1,1,1,1,1,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,0,2,2,0,0,3,0,0,1},
+        {1,0,2,0,0,0,3,0,0,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,0,0,0,4,4,0,0,0,1},
+        {1,0,0,0,0,0,0,2,0,1},
+        {1,0,3,0,0,0,0,2,0,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,1,1,1,1,1,1,1,1,1},
+    };
+
+    private double posX = 4.5, posY = 4.5;
+    private double dirX = 1, dirY = 0;
+    private double planeX = 0, planeY = 0.66;
+
+    // Keys currently held down, polled once per frame.
+    private final Set&lt;Integer&gt; keys = new HashSet&lt;&gt;();
+
+    RaycasterPanel() {
+        setPreferredSize(new Dimension(WIDTH, HEIGHT));
+        setFocusable(true);
+        addKeyListener(new KeyAdapter() {
+            @Override public void keyPressed(KeyEvent e)  { keys.add(e.getKeyCode()); }
+            @Override public void keyReleased(KeyEvent e) { keys.remove(e.getKeyCode()); }
+        });
+        // Game loop: ~60 fps. Update state, then request a redraw.
+        new Timer(16, e -&gt; { update(); repaint(); }).start();
+    }
+
+    @Override
+    public void addNotify() {
+        super.addNotify();
+        requestFocusInWindow();   // make sure key events reach this panel
+    }
+
+    private void update() {
+        double moveSpeed = 0.06;
+        double rotSpeed  = 0.045;
+
+        if (keys.contains(KeyEvent.VK_W)) move( dirX * moveSpeed,  dirY * moveSpeed);
+        if (keys.contains(KeyEvent.VK_S)) move(-dirX * moveSpeed, -dirY * moveSpeed);
+        // Strafe along the camera plane (perpendicular to facing).
+        if (keys.contains(KeyEvent.VK_A)) move(-planeX * moveSpeed, -planeY * moveSpeed);
+        if (keys.contains(KeyEvent.VK_D)) move( planeX * moveSpeed,  planeY * moveSpeed);
+
+        if (keys.contains(KeyEvent.VK_LEFT))  rotate( rotSpeed);
+        if (keys.contains(KeyEvent.VK_RIGHT)) rotate(-rotSpeed);
+    }
+
+    // Move with simple collision: accept each axis only if its target cell is empty,
+    // so the player slides along walls instead of getting stuck.
+    private void move(double dx, double dy) {
+        if (map[(int) posY][(int) (posX + dx)] == 0) posX += dx;
+        if (map[(int) (posY + dy)][(int) posX] == 0) posY += dy;
+    }
+
+    // Rotate dir and plane vectors by `a` radians (2-D rotation matrix).
+    private void rotate(double a) {
+        double cos = Math.cos(a), sin = Math.sin(a);
+        double oldDirX = dirX;
+        dirX = dirX * cos - dirY * sin;
+        dirY = oldDirX * sin + dirY * cos;
+        double oldPlaneX = planeX;
+        planeX = planeX * cos - planeY * sin;
+        planeY = oldPlaneX * sin + planeY * cos;
+    }
+
+    @Override
+    protected void paintComponent(Graphics g) {
+        super.paintComponent(g);
+        Graphics2D g2 = (Graphics2D) g;
+
+        g2.setColor(new Color(45, 45, 60));
+        g2.fillRect(0, 0, WIDTH, HEIGHT / 2);
+        g2.setColor(new Color(60, 55, 50));
+        g2.fillRect(0, HEIGHT / 2, WIDTH, HEIGHT / 2);
+
+        for (int x = 0; x &lt; WIDTH; x++) {
+            double cameraX = 2.0 * x / WIDTH - 1;
+            double rayDirX = dirX + planeX * cameraX;
+            double rayDirY = dirY + planeY * cameraX;
+
+            int mapX = (int) posX, mapY = (int) posY;
+
+            double deltaDistX = (rayDirX == 0) ? 1e30 : Math.abs(1 / rayDirX);
+            double deltaDistY = (rayDirY == 0) ? 1e30 : Math.abs(1 / rayDirY);
+
+            int stepX, stepY;
+            double sideDistX, sideDistY;
+            if (rayDirX &lt; 0) { stepX = -1; sideDistX = (posX - mapX) * deltaDistX; }
+            else             { stepX =  1; sideDistX = (mapX + 1.0 - posX) * deltaDistX; }
+            if (rayDirY &lt; 0) { stepY = -1; sideDistY = (posY - mapY) * deltaDistY; }
+            else             { stepY =  1; sideDistY = (mapY + 1.0 - posY) * deltaDistY; }
+
+            int side = 0;
+            while (true) {
+                if (sideDistX &lt; sideDistY) { sideDistX += deltaDistX; mapX += stepX; side = 0; }
+                else                       { sideDistY += deltaDistY; mapY += stepY; side = 1; }
+                if (map[mapY][mapX] &gt; 0) break;
+            }
+
+            double perpWallDist = (side == 0)
+                    ? (sideDistX - deltaDistX)
+                    : (sideDistY - deltaDistY);
+
+            int lineHeight = (int) (HEIGHT / perpWallDist);
+            int drawStart = Math.max(0, -lineHeight / 2 + HEIGHT / 2);
+            int drawEnd   = Math.min(HEIGHT - 1, lineHeight / 2 + HEIGHT / 2);
+
+            Color c = switch (map[mapY][mapX]) {
+                case 1  -&gt; new Color(150, 60, 50);
+                case 2  -&gt; new Color(70, 80, 160);
+                case 3  -&gt; new Color(60, 130, 80);
+                default -&gt; new Color(140, 140, 140);
+            };
+            if (side == 1) c = c.darker();
+
+            g2.setColor(c);
+            g2.drawLine(x, drawStart, x, drawEnd);
+        }
+    }
+}</code></pre>
+
+  <h3>Run it</h3>
+  <p>Compile with <code>mvn compile</code> and run <code>Main</code> from IntelliJ.
+  Click the window so it has focus, then walk around:</p>
+
+  <ul>
+    <li><kbd>W</kbd> / <kbd>S</kbd> — move forward / back</li>
+    <li><kbd>A</kbd> / <kbd>D</kbd> — strafe left / right</li>
+    <li><kbd>←</kbd> / <kbd>→</kbd> — turn left / right</li>
+  </ul>
+
+  <p>The colored blocks grow as you approach and shrink as you back off, and you can
+  glide along a wall when you push into it at an angle. That's a first-person camera
+  you control.</p>
+
+  <div class="insight">
+    <div class="callout-body">
+      <span class="tag">★ Insight</span>
+      <ul>
+        <li><strong>Rotate the plane with the direction.</strong> The camera plane is
+        what makes the FOV; if you rotate <code>dir</code> alone the view shears and
+        smears as you turn. Applying the same rotation matrix to both keeps them
+        perpendicular, so turning feels rigid and correct.</li>
+        <li><strong>Axis-separated collision = wall sliding.</strong> Testing X and Y
+        independently in <code>move</code> means a blocked direction cancels only that
+        axis. The free axis still moves, so you slide along the wall instead of
+        sticking — the difference between a janky prototype and something that feels
+        like a game.</li>
+        <li><strong>The held-keys set unlocks smooth, diagonal motion.</strong> Because
+        we record which keys are down and poll them once per frame, several keys apply
+        at once and at the frame's pace — not the OS key-repeat cadence. That's why
+        forward-plus-strafe glides diagonally instead of stuttering.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="try">
+    <div class="callout-body">
+      <span class="tag">Try it</span>
+      <ul>
+        <li>Bump <code>moveSpeed</code> and <code>rotSpeed</code> up (try
+        <code>0.12</code> and <code>0.08</code>). Notice how much faster everything
+        feels — these two numbers are your entire "game feel" dial right now.</li>
+        <li>Temporarily drop the per-axis split in <code>move</code> — replace it with a
+        single check that cancels the whole move if either target cell is solid — and
+        feel yourself snag and stop on walls. Then put the two-axis version back to
+        appreciate why it's there.</li>
+        <li><strong>Stretch:</strong> add mouse-look. Capture horizontal mouse movement
+        with a <code>MouseMotionListener</code> and feed the delta into
+        <code>rotate(...)</code> instead of (or alongside) the arrow keys.</li>
+      </ul>
+    </div>
+  </div>
+
+  <p>You can now move through a world made of flat-shaded blocks. They read as
+  <em>walls</em>, but they're awfully plain. Next we'll give them surfaces: in
+  tutorial 06 we map an image onto each wall strip so you see brick, stone, and panels
+  instead of solid color — <strong>wall textures</strong>.</p>
+
+  <nav class="pager">
+    <a class="prev" href="04-walls.html"><span class="dir">‹ Prev</span>04 · Walls as Vertical Strips</a>
+    <a class="next" href="06-textures.html"><span class="dir">Next ›</span>06 · Wall Textures</a>
+  </nav>
+
+  <footer class="site">
+    Part of the <strong>umasa</strong> learning project · Tutorial 05 of 7.
+  </footer>
+
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+</body>
+</html>

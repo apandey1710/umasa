@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04 · Walls as Vertical Strips</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+</head>
+<body>
+
+<div class="topbar">
+  <div class="inner">
+    <a class="home" href="index.html">umasa<span class="dot">.</span>raycaster</a>
+    <span class="spacer"></span>
+    <span class="step">04 / 07</span>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">Tutorial 04</p>
+    <h1>Walls as Vertical Strips</h1>
+    <p class="lead">This is the payoff. In tutorial 03 we cast <em>one</em> ray and
+    measured how far it travelled. Now we cast <strong>one ray per screen column</strong>
+    — 640 of them — and turn each hit distance into the height of a vertical wall strip.
+    Stack those strips side by side and the flat grid map snaps into a first-person 3D
+    view.</p>
+  </header>
+
+  <p>Nothing about the world changes. The map is the same grid, the player stands in
+  the same spot, and the DDA loop from tutorial 03 is exactly the ray-marcher we'll
+  reuse. The only new idea is <em>how we look at the world</em>: instead of one ray
+  shot straight ahead, we fan a whole field of rays across the screen, one for each
+  vertical column of pixels, and we draw a wall slice scaled by how close its wall is.</p>
+
+  <h2>The mental model: near is tall, far is short</h2>
+
+  <p>Think about standing in a real corridor. A wall right in front of your nose fills
+  your whole view; the same wall thirty metres away is a tiny sliver near the horizon.
+  That single relationship — <strong>closer looks bigger</strong> — is the entire trick
+  behind raycasting. For each column of the screen we ask "how far away is the wall in
+  this direction?", then we draw a vertical strip whose height is inversely proportional
+  to that distance.</p>
+
+  <figure>
+<pre class="diagram">
+   TOP-DOWN: rays fan out from the player across the camera plane
+   ----------------------------------------------------------------
+
+                      plane (length 0.66 -> ~66 deg FOV)
+              &lt;------------------+------------------&gt;
+        cameraX:  -1            0            +1
+                   \            |            /
+                    \           |           /
+                     \          |          /        each column x picks
+                      \         |         /         a point on the plane;
+                       \        |        /          rayDir = dir + plane*cameraX
+                        \       |       /
+                         \      |      /
+                          \     | dir /
+                           \    |    /
+                            \   |   /
+                             \  |  /
+                              \ | /
+                               \|/
+                             (player)
+
+
+   FRONT VIEW: each ray's perpWallDist becomes a strip height
+   ----------------------------------------------------------------
+
+   column:   0    ...                              ...    639
+            +-----------------------------------------------+
+            |                                               |  ceiling
+            |        ##                    ##               |
+            |      ######        ##      ######             |  near wall = tall
+            |    ##########    ######  ##########           |
+            |  ##############  ###### ############          |
+            |##############################################| &lt;- far wall = short
+            |                                               |  floor
+            +-----------------------------------------------+
+              tall strip      short strips      tall strip
+              (close)         (distant)         (close)
+</pre>
+    <figcaption>Left: the camera plane spreads the rays into a cone. Right: each ray's
+    distance is projected into a strip height, and the strips together read as depth.</figcaption>
+  </figure>
+
+  <h2>The camera plane: a direction <em>and</em> a width</h2>
+
+  <p>So far the player has had a single direction vector <code>dir = (dirX, dirY)</code>
+  pointing where they face. To fan rays out we add a second vector, the
+  <strong>camera plane</strong> <code>plane = (planeX, planeY)</code>, which is
+  perpendicular to <code>dir</code>. Picture <code>dir</code> as an arrow shooting
+  forward and <code>plane</code> as a line segment laid across the tip of that arrow,
+  like the screen of a camera held in front of the lens.</p>
+
+  <p>For each column <code>x</code> we compute a number that runs from <code>-1</code>
+  at the far left of the screen to <code>+1</code> at the far right:</p>
+
+  <span class="filename">camera space for column x</span>
+<pre><code class="language-java">double cameraX = 2.0 * x / WIDTH - 1;   // -1 .. 0 .. +1
+double rayDirX = dirX + planeX * cameraX;
+double rayDirY = dirY + planeY * cameraX;</code></pre>
+
+  <p>When <code>cameraX == 0</code> the ray is exactly <code>dir</code> — straight
+  ahead, the centre column. At <code>cameraX == -1</code> the ray points at the left
+  edge of the camera plane; at <code>+1</code>, the right edge. Sweeping <code>x</code>
+  from 0 to 639 sweeps the ray across the whole field of view.</p>
+
+  <div class="note">
+    <div class="callout-body">
+      <span class="tag">The plane length sets the FOV</span>
+      The field of view isn't a separate setting — it falls out of the <em>ratio</em>
+      of the plane's length to <code>dir</code>'s length. With <code>dir</code> a unit
+      vector and the plane <code>0.66</code> long, the rays spread to about
+      <code>2·atan(0.66) ≈ 66°</code> — close to a natural human-ish FOV and the value
+      Wolfenstein-style engines traditionally use. A longer plane = wider angle
+      (and more fisheye distortion); a shorter plane = a zoomed-in, telephoto look.
+      Keeping the plane perpendicular to <code>dir</code> is what we'll rotate together
+      in the next tutorial to turn the camera.
+    </div>
+  </div>
+
+  <h2>Distance, the <em>right</em> way: <code>perpWallDist</code></h2>
+
+  <p>Each ray runs the same DDA loop you already know: step grid cell by grid cell along
+  whichever axis boundary is nearer, until <code>map[mapY][mapX] &gt; 0</code>. When it
+  hits, we know which side of a cell we crossed (<code>side == 0</code> for a vertical
+  grid line, <code>side == 1</code> for a horizontal one) and we can read the distance
+  off the running <code>sideDist</code> value.</p>
+
+  <p>But here's the subtle part. If we used the <strong>straight-line (Euclidean)
+  distance</strong> from the player to the wall hit, the walls would bulge outward in
+  the middle of the screen — the dreaded <em>fisheye</em> effect. Instead we want the
+  distance measured <em>perpendicular to the camera plane</em>: how far the wall is along
+  the <code>dir</code> axis, not along the slanted ray. That's <code>perpWallDist</code>,
+  and the magic of the camera-plane formulation is that it pops out almost for free:</p>
+
+  <span class="filename">perpendicular distance from the DDA result</span>
+<pre><code class="language-java">double perpWallDist = (side == 0)
+        ? (sideDistX - deltaDistX)
+        : (sideDistY - deltaDistY);</code></pre>
+
+  <div class="warn">
+    <div class="callout-body">
+      <span class="tag">Beware the fisheye</span>
+      A ray aimed at the edge of the screen travels a longer slanted path to reach the
+      <em>same</em> wall than a ray aimed dead ahead. If you size strips by that raw
+      slant distance, edge columns think their wall is farther away, so flat walls
+      curve away at the sides like a fish-eye lens. The cure is to measure distance
+      <strong>along the camera direction</strong>, not along the ray —
+      <code>perpWallDist</code> does exactly that. Because we built each
+      <code>rayDir</code> as <code>dir + plane*cameraX</code>, subtracting one
+      <code>deltaDist</code> back off the final <code>sideDist</code> already gives the
+      perpendicular component. No <code>cos()</code> correction, no extra trig — it's
+      baked into the geometry.
+    </div>
+  </div>
+
+  <h2>Projecting distance into a strip height</h2>
+
+  <p>With a clean perpendicular distance, the projection is a one-liner: the strip is as
+  tall as the screen divided by the distance.</p>
+
+  <span class="filename">distance -> on-screen strip</span>
+<pre><code class="language-java">int lineHeight = (int) (HEIGHT / perpWallDist);
+int drawStart = Math.max(0, -lineHeight / 2 + HEIGHT / 2);
+int drawEnd   = Math.min(HEIGHT - 1, lineHeight / 2 + HEIGHT / 2);</code></pre>
+
+  <p>A wall one unit away gives <code>lineHeight == HEIGHT</code> (480 px — fills the
+  screen). Two units away, half that. Ten units away, a 48-px sliver. We then centre the
+  strip on the screen's vertical midpoint (<code>HEIGHT / 2</code>) by extending it half
+  its height up and half down, and we <code>clamp</code> the endpoints so a very close
+  wall — whose <code>lineHeight</code> would run off both the top and bottom — just fills
+  the visible column instead of trying to draw past the panel.</p>
+
+  <h3>One vertical line per column</h3>
+
+  <p>To paint a single strip we use <code>g2.drawLine(x, drawStart, x, drawEnd)</code> —
+  a vertical line in column <code>x</code> from the strip's top to its bottom. Before the
+  loop we fill the top half of the screen as a "ceiling" band and the bottom half as a
+  "floor" band, so the strips draw over a sensible background.</p>
+
+  <h3>Shading: darken one side</h3>
+
+  <p>If every wall cell were drawn in a flat colour, corners would vanish — a wall facing
+  you and a wall edge-on would look identical and the geometry would read as a smear of
+  colour. The classic cheap fix is to tint walls hit on a horizontal grid line
+  (<code>side == 1</code>) a little darker than walls hit on a vertical one. It fakes a
+  consistent light direction and instantly makes corners pop:</p>
+
+  <span class="filename">fake directional lighting</span>
+<pre><code class="language-java">if (side == 1) c = c.darker();</code></pre>
+
+  <h2>Putting it together</h2>
+
+  <p>Here's the whole file. The constructor no longer needs a timer (the view is static
+  until we add movement next tutorial), the player gains the new <code>planeX</code>/
+  <code>planeY</code> fields, and <code>paintComponent</code> is rebuilt around the
+  per-column ray loop.</p>
+
+  <span class="filename">src/main/java/org/example/Main.java</span>
+<pre><code class="language-java">package org.example;
+
+import javax.swing.*;
+import java.awt.*;
+
+public class Main {
+    static void main() {
+        SwingUtilities.invokeLater(() -&gt; {
+            JFrame frame = new JFrame("Umasa Raycaster");
+            frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+            frame.add(new RaycasterPanel());
+            frame.pack();
+            frame.setResizable(false);
+            frame.setLocationRelativeTo(null);
+            frame.setVisible(true);
+        });
+    }
+}
+
+class RaycasterPanel extends JPanel {
+    static final int WIDTH  = 640;
+    static final int HEIGHT = 480;
+
+    private final int[][] map = {
+        {1,1,1,1,1,1,1,1,1,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,0,2,2,0,0,3,0,0,1},
+        {1,0,2,0,0,0,3,0,0,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,0,0,0,4,4,0,0,0,1},
+        {1,0,0,0,0,0,0,2,0,1},
+        {1,0,3,0,0,0,0,2,0,1},
+        {1,0,0,0,0,0,0,0,0,1},
+        {1,1,1,1,1,1,1,1,1,1},
+    };
+
+    // posX = column, posY = row.
+    private double posX = 4.5, posY = 4.5;
+    private double dirX = 1, dirY = 0;
+    // Camera plane: perpendicular to dir. Its length (0.66) sets the FOV (~66 deg).
+    private double planeX = 0, planeY = 0.66;
+
+    RaycasterPanel() {
+        setPreferredSize(new Dimension(WIDTH, HEIGHT));
+    }
+
+    @Override
+    protected void paintComponent(Graphics g) {
+        super.paintComponent(g);
+        Graphics2D g2 = (Graphics2D) g;
+
+        // Ceiling (top half) and floor (bottom half) as solid bands.
+        g2.setColor(new Color(45, 45, 60));
+        g2.fillRect(0, 0, WIDTH, HEIGHT / 2);
+        g2.setColor(new Color(60, 55, 50));
+        g2.fillRect(0, HEIGHT / 2, WIDTH, HEIGHT / 2);
+
+        // One ray per screen column.
+        for (int x = 0; x &lt; WIDTH; x++) {
+            // Camera space: -1 at the left edge, +1 at the right edge.
+            double cameraX = 2.0 * x / WIDTH - 1;
+            double rayDirX = dirX + planeX * cameraX;
+            double rayDirY = dirY + planeY * cameraX;
+
+            int mapX = (int) posX, mapY = (int) posY;
+
+            double deltaDistX = (rayDirX == 0) ? 1e30 : Math.abs(1 / rayDirX);
+            double deltaDistY = (rayDirY == 0) ? 1e30 : Math.abs(1 / rayDirY);
+
+            int stepX, stepY;
+            double sideDistX, sideDistY;
+            if (rayDirX &lt; 0) { stepX = -1; sideDistX = (posX - mapX) * deltaDistX; }
+            else             { stepX =  1; sideDistX = (mapX + 1.0 - posX) * deltaDistX; }
+            if (rayDirY &lt; 0) { stepY = -1; sideDistY = (posY - mapY) * deltaDistY; }
+            else             { stepY =  1; sideDistY = (mapY + 1.0 - posY) * deltaDistY; }
+
+            // DDA until we hit a wall.
+            int side = 0;
+            while (true) {
+                if (sideDistX &lt; sideDistY) { sideDistX += deltaDistX; mapX += stepX; side = 0; }
+                else                       { sideDistY += deltaDistY; mapY += stepY; side = 1; }
+                if (map[mapY][mapX] &gt; 0) break;
+            }
+
+            double perpWallDist = (side == 0)
+                    ? (sideDistX - deltaDistX)
+                    : (sideDistY - deltaDistY);
+
+            // Distance -&gt; on-screen strip height, centered vertically.
+            int lineHeight = (int) (HEIGHT / perpWallDist);
+            int drawStart = Math.max(0, -lineHeight / 2 + HEIGHT / 2);
+            int drawEnd   = Math.min(HEIGHT - 1, lineHeight / 2 + HEIGHT / 2);
+
+            // Pick a color from the wall value; darken y-side walls for fake lighting.
+            Color c = switch (map[mapY][mapX]) {
+                case 1  -&gt; new Color(150, 60, 50);
+                case 2  -&gt; new Color(70, 80, 160);
+                case 3  -&gt; new Color(60, 130, 80);
+                default -&gt; new Color(140, 140, 140);
+            };
+            if (side == 1) c = c.darker();
+
+            g2.setColor(c);
+            g2.drawLine(x, drawStart, x, drawEnd);
+        }
+    }
+}</code></pre>
+
+  <h3>Run it</h3>
+  <p>Compile with <code>mvn compile</code> and run <code>Main</code> from IntelliJ. The
+  top-down grid is gone — you're now <em>inside</em> the maze, looking down a corridor of
+  coloured walls that shrink with distance. Standing at <code>(4.5, 4.5)</code> facing
+  east, you'll see the room's far walls as short strips and the nearby pillars (the
+  <code>2</code> and <code>3</code> cells) rising tall on either side. The view is frozen
+  for now because we haven't wired up input yet — that's tutorial 05.</p>
+
+  <div class="insight">
+    <div class="callout-body">
+      <span class="tag">★ Insight</span>
+      <ul>
+        <li><strong><code>dir + plane * cameraX</code> is the whole camera.</strong> One
+        forward vector plus one perpendicular vector, blended by a per-column scalar from
+        −1 to +1, generates every ray direction. There's no per-ray angle and no
+        <code>sin</code>/<code>cos</code> in the loop — rotating the view later is just
+        rotating those two vectors once.</li>
+        <li><strong><code>HEIGHT / perpWallDist</code> is the projection.</strong> The
+        inverse relationship between distance and on-screen height is the single equation
+        that turns a list of distances into a sense of depth. Centre it on
+        <code>HEIGHT / 2</code> and clamp the ends, and you have a 3D-looking column.</li>
+        <li><strong><code>drawLine</code> works now but won't survive texturing.</strong>
+        A vertical line can only be one flat colour. The moment we want a brick pattern
+        running down a strip, we'll need to set pixels individually — which is exactly why
+        tutorial 06 swaps <code>drawLine</code> for a <code>BufferedImage</code> pixel
+        buffer.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="try">
+    <div class="callout-body">
+      <span class="tag">Try it</span>
+      <ul>
+        <li>Change <code>planeY</code> to <code>0.3</code>. The field of view narrows and
+        the world looks zoomed in (telephoto). Then try <code>1.2</code>: the FOV blows
+        wide open and walls start to bulge with fisheye. Settle back on <code>0.66</code>
+        to feel why it's the sweet spot.</li>
+        <li>Delete the <code>if (side == 1) c = c.darker();</code> line. The corners
+        flatten — adjacent walls merge into one colour and the geometry gets hard to read.
+        That one line of fake lighting is doing a lot of work.</li>
+        <li>Point the player a different way by setting <code>dirX = 0, dirY = 1</code> and
+        <code>planeX = -0.66, planeY = 0</code> (dir and plane must stay perpendicular).
+        You'll be facing south instead of east.</li>
+      </ul>
+    </div>
+  </div>
+
+  <p>You've crossed the line from "a map seen from above" to "a world seen from inside it"
+  — and it took surprisingly little code, because all the hard work was the DDA ray-march
+  you already wrote. Right now the camera is bolted to the floor at
+  <code>(4.5, 4.5)</code>. Next we make it <em>move</em>: read the keyboard, walk the
+  player around with <code>dir</code> and <code>plane</code>, rotate the view, and stop it
+  from strolling through walls.</p>
+
+  <nav class="pager">
+    <a class="prev" href="03-raycasting.html"><span class="dir">‹ Prev</span>03 · Casting a Ray with DDA</a>
+    <a class="next" href="05-movement.html"><span class="dir">Next ›</span>05 · Movement &amp; Collision</a>
+  </nav>
+
+  <footer class="site">
+    Part of the <strong>umasa</strong> learning project · Tutorial 04 of 7.
+  </footer>
+
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+</body>
+</html>
